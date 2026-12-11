@@ -97,6 +97,8 @@ export class HyprlandShortcuts {
   private bound: string[] = [];
   private handlers = new Map<string, () => void>();
   private entries: HyprBindEntry[] = [];
+  private boundEntries?: HyprBindEntry[];
+  private enabled = false;
   private generation = 0;
   private pending: Promise<void>;
 
@@ -105,7 +107,16 @@ export class HyprlandShortcuts {
       if (HyprlandOverlay.targetHasFocus) this.handlers.get(data)?.();
     });
     hyprEvents.on("configreloaded", () => {
-      if (this.bound.length) this.register(this.entries);
+      this.bound = [];
+      this.handlers.clear();
+      this.boundEntries = undefined;
+      this.update();
+    });
+    HyprlandOverlay.events.on("focus", () => {
+      this.update();
+    });
+    HyprlandOverlay.events.on("blur", () => {
+      this.update();
     });
     hyprEvents.start();
     app.on("will-quit", () => {
@@ -116,25 +127,37 @@ export class HyprlandShortcuts {
 
   register(entries: HyprBindEntry[]) {
     this.entries = entries;
-    this.pending = this.pending
-      .then(async () => {
-        await this.bind(entries);
-      })
-      .catch(this.logError);
+    this.enabled = true;
+    this.update();
   }
 
   unregister() {
+    this.enabled = false;
+    this.update();
+  }
+
+  private update() {
     this.pending = this.pending
       .then(async () => {
-        await this.unbind();
+        await this.apply();
       })
       .catch(this.logError);
   }
 
-  private async bind(entries: HyprBindEntry[]) {
-    await this.unbind();
-    if (!HyprlandOverlay.targetHasFocus) return;
+  private async apply() {
+    if (!this.enabled || !HyprlandOverlay.targetHasFocus) {
+      this.boundEntries = undefined;
+      if (this.bound.length) await this.unbind();
+      return;
+    }
+    if (this.boundEntries === this.entries) return;
 
+    await this.unbind();
+    this.boundEntries = this.entries;
+    await this.bind(this.entries);
+  }
+
+  private async bind(entries: HyprBindEntry[]) {
     const generation = ++this.generation;
     const taken = new Set(
       (await hyprJson<HyprBind[]>("binds"))

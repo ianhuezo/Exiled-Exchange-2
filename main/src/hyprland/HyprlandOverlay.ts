@@ -122,7 +122,6 @@ class HyprlandOverlayController {
   }
 
   private setTargetFocus(hasFocus: boolean) {
-    if (this.targetHasFocus === hasFocus) return;
     this.targetHasFocus = hasFocus;
     this.events.emit(hasFocus ? "focus" : "blur");
   }
@@ -154,7 +153,10 @@ class HyprlandOverlayController {
         `dispatch movewindowpixel exact ${x} ${y},address:${overlay.address}`,
       );
     }
-    commands.push(`dispatch focuswindow address:${overlay.address}`);
+    commands.push(
+      `dispatch setprop address:${overlay.address} no_focus 0`,
+      `dispatch focuswindow address:${overlay.address}`,
+    );
     await hyprBatch(commands);
   }
 
