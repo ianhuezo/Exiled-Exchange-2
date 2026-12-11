@@ -1,5 +1,7 @@
 import { uIOhook, UiohookKey as Key } from "uiohook-napi";
 import process from "process";
+import { isHyprland } from "../hyprland/HyprlandIpc";
+import { sendKeys } from "../hyprland/HyprlandShortcuts";
 import type { HostClipboard } from "./HostClipboard";
 import type { OverlayWindow } from "../windowing/OverlayWindow";
 
@@ -18,6 +20,11 @@ export function typeInChat(
   send: boolean,
   clipboard: HostClipboard,
 ) {
+  if (isHyprland) {
+    typeInChatHyprland(text, send, clipboard);
+    return;
+  }
+
   clipboard.restoreShortly((clipboard) => {
     const modifiers = process.platform === "darwin" ? [Key.Meta] : [Key.Ctrl];
 
@@ -59,6 +66,11 @@ export function stashSearch(
   clipboard: HostClipboard,
   overlay: OverlayWindow,
 ) {
+  if (isHyprland) {
+    stashSearchHyprland(text, clipboard, overlay);
+    return;
+  }
+
   clipboard.restoreShortly((clipboard) => {
     overlay.assertGameActive();
     clipboard.writeText(text);
@@ -68,5 +80,49 @@ export function stashSearch(
       process.platform === "darwin" ? Key.Meta : Key.Ctrl,
     ]);
     uIOhook.keyTap(Key.Enter);
+  });
+}
+
+function typeInChatHyprland(
+  text: string,
+  send: boolean,
+  clipboard: HostClipboard,
+) {
+  clipboard.restoreShortlyWayland(async (writeText) => {
+    const keys: string[] = [];
+
+    if (text.startsWith(PLACEHOLDER_LAST)) {
+      text = text.slice(`${PLACEHOLDER_LAST} `.length);
+      keys.push("Ctrl + Enter");
+    } else if (text.endsWith(PLACEHOLDER_LAST)) {
+      text = text.slice(0, -PLACEHOLDER_LAST.length);
+      keys.push("Ctrl + Enter", "Home", "Home", "Delete");
+    } else {
+      keys.push("Enter");
+      if (!AUTO_CLEAR.includes(text[0])) {
+        keys.push("Ctrl + A");
+      }
+    }
+
+    keys.push("Ctrl + V");
+
+    if (send) {
+      keys.push("Enter", "Enter", "ArrowUp", "ArrowUp", "Escape");
+    }
+
+    await writeText(text);
+    await sendKeys(keys);
+  });
+}
+
+function stashSearchHyprland(
+  text: string,
+  clipboard: HostClipboard,
+  overlay: OverlayWindow,
+) {
+  clipboard.restoreShortlyWayland(async (writeText) => {
+    overlay.assertGameActive();
+    await writeText(text);
+    await sendKeys(["Ctrl + F", "Ctrl + V", "Enter"]);
   });
 }

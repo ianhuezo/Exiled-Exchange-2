@@ -16,6 +16,7 @@ import { GameLogWatcher } from "./host-files/GameLogWatcher";
 import { HttpProxy } from "./proxy";
 import { installExtension, VUEJS_DEVTOOLS } from "electron-devtools-installer";
 import { FileWriter } from "./host-files/FileWriter";
+import { isHyprland } from "./hyprland/HyprlandIpc";
 
 if (!app.requestSingleInstanceLock()) {
   app.exit();
@@ -124,8 +125,10 @@ let tray: AppTray;
             fileWriter.restart(cfg.libraryAlpha, cfg.libraryOutputPath);
           },
         );
-        uIOhook.start();
-        console.log("uIOhook started");
+        if (!isHyprland) {
+          uIOhook.start();
+          console.log("uIOhook started");
+        }
         const port = await startServer(appUpdater, logger);
         // TODO: move up (currently crashes)
         logger.write(`info ${os.type()} ${os.release} / v${app.getVersion()}`);

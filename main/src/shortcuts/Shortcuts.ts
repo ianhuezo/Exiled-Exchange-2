@@ -9,6 +9,14 @@ import { typeInChat, stashSearch } from "./text-box";
 import { WidgetAreaTracker } from "../windowing/WidgetAreaTracker";
 import { HostClipboard } from "./HostClipboard";
 import { OcrWorker } from "../vision/link-main";
+import { hyprJson, isHyprland } from "../hyprland/HyprlandIpc";
+import { HyprlandOverlay } from "../hyprland/HyprlandOverlay";
+import {
+  HyprlandShortcuts,
+  sendKeys,
+  toHyprCombo,
+  type HyprBindEntry,
+} from "../hyprland/HyprlandShortcuts";
 import type { ShortcutAction } from "../../../ipc/types";
 import type { Logger } from "../RemoteLogger";
 import type { OverlayWindow } from "../windowing/OverlayWindow";
@@ -27,6 +35,7 @@ export class Shortcuts {
   private logKeys = false;
   private areaTracker: WidgetAreaTracker;
   private clipboard: HostClipboard;
+  private hyprland?: HyprlandShortcuts;
 
   static async create(
     logger: Logger,
@@ -57,6 +66,7 @@ export class Shortcuts {
   ) {
     this.areaTracker = new WidgetAreaTracker(server, overlay);
     this.clipboard = new HostClipboard(logger);
+    if (isHyprland) this.hyprland = new HyprlandShortcuts(logger);
 
     this.poeWindow.on("active-change", (isActive) => {
       process.nextTick(() => {
@@ -164,6 +174,11 @@ export class Shortcuts {
   }
 
   private register() {
+    if (this.hyprland) {
+      this.hyprland.register(this.hyprlandEntries());
+      return;
+    }
+
     for (const entry of this.actions) {
       const isOk = globalShortcut.register(
         shortcutToElectron(entry.shortcut),
@@ -188,76 +203,7 @@ export class Shortcuts {
               });
           }
 
-          if (entry.action.type === "toggle-overlay") {
-            this.areaTracker.removeListeners();
-            this.overlay.toggleActiveState();
-          } else if (entry.action.type === "paste-in-chat") {
-            typeInChat(entry.action.text, entry.action.send, this.clipboard);
-          } else if (entry.action.type === "trigger-event") {
-            this.server.sendEventTo("broadcast", {
-              name: "MAIN->CLIENT::widget-action",
-              payload: { target: entry.action.target },
-            });
-          } else if (entry.action.type === "stash-search") {
-            stashSearch(entry.action.text, this.clipboard, this.overlay);
-          } else if (entry.action.type === "copy-item") {
-            const { action } = entry;
-
-            const pressPosition = screen.getCursorScreenPoint();
-
-            this.clipboard
-              .readItemText()
-              .then((clipboard) => {
-                this.areaTracker.removeListeners();
-                this.server.sendEventTo("last-active", {
-                  name: "MAIN->CLIENT::item-text",
-                  payload: {
-                    target: action.target,
-                    clipboard,
-                    position: pressPosition,
-                    focusOverlay: Boolean(action.focusOverlay),
-                  },
-                });
-                if (action.focusOverlay && this.overlay.wasUsedRecently) {
-                  this.overlay.assertOverlayActive();
-                }
-              })
-              .catch(() => {});
-
-            pressKeysToCopyItemText(
-              entry.keepModKeys
-                ? entry.shortcut.split(" + ").filter((key) => isModKey(key))
-                : undefined,
-              this.gameConfig.showModsKey,
-            );
-          } else if (
-            entry.action.type === "ocr-text" &&
-            entry.action.target === "heist-gems"
-          ) {
-            if (process.platform !== "win32") return;
-
-            const { action } = entry;
-            const pressTime = Date.now();
-            const imageData = this.poeWindow.screenshot();
-            this.ocrWorker
-              .findHeistGems({
-                width: this.poeWindow.bounds.width,
-                height: this.poeWindow.bounds.height,
-                data: imageData,
-              })
-              .then((result) => {
-                this.server.sendEventTo("last-active", {
-                  name: "MAIN->CLIENT::ocr-text",
-                  payload: {
-                    target: action.target,
-                    pressTime,
-                    ocrTime: result.elapsed,
-                    paragraphs: result.recognized.map((p) => p.text),
-                  },
-                });
-              })
-              .catch(() => {});
-          }
+          this.runAction(entry);
         },
       );
 
@@ -273,7 +219,149 @@ export class Shortcuts {
     }
   }
 
+  private hyprlandEntries(): HyprBindEntry[] {
+    const entries: HyprBindEntry[] = this.actions
+      .filter((entry) => entry.action.type !== "test-only")
+      .map((entry) => ({
+        flags: "bind",
+        combo: toHyprCombo(entry.shortcut),
+        label: entry.shortcut,
+        run: () => {
+          if (this.logKeys) {
+            this.logger.write(
+              `debug [Shortcuts] Action type: ${entry.action.type}`,
+            );
+          }
+          this.runAction(entry);
+        },
+      }));
+
+    if (this.stashScroll) {
+      entries.push(
+        {
+          flags: "bindn",
+          combo: "CTRL, mouse_down",
+          label: "Ctrl + WheelDown",
+          run: () => {
+            this.scrollStash("ArrowRight");
+          },
+        },
+        {
+          flags: "bindn",
+          combo: "CTRL, mouse_up",
+          label: "Ctrl + WheelUp",
+          run: () => {
+            this.scrollStash("ArrowLeft");
+          },
+        },
+      );
+    }
+
+    return entries;
+  }
+
+  private runAction(entry: ShortcutAction) {
+    if (entry.action.type === "toggle-overlay") {
+      this.areaTracker.removeListeners();
+      this.overlay.toggleActiveState();
+    } else if (entry.action.type === "paste-in-chat") {
+      typeInChat(entry.action.text, entry.action.send, this.clipboard);
+    } else if (entry.action.type === "trigger-event") {
+      this.server.sendEventTo("broadcast", {
+        name: "MAIN->CLIENT::widget-action",
+        payload: { target: entry.action.target },
+      });
+    } else if (entry.action.type === "stash-search") {
+      stashSearch(entry.action.text, this.clipboard, this.overlay);
+    } else if (entry.action.type === "copy-item" && this.hyprland) {
+      this.copyItemHyprland(entry.action.target).catch(() => {});
+    } else if (entry.action.type === "copy-item") {
+      const { action } = entry;
+
+      const pressPosition = screen.getCursorScreenPoint();
+
+      this.clipboard
+        .readItemText()
+        .then((clipboard) => {
+          this.areaTracker.removeListeners();
+          this.server.sendEventTo("last-active", {
+            name: "MAIN->CLIENT::item-text",
+            payload: {
+              target: action.target,
+              clipboard,
+              position: pressPosition,
+              focusOverlay: Boolean(action.focusOverlay),
+            },
+          });
+          if (action.focusOverlay && this.overlay.wasUsedRecently) {
+            this.overlay.assertOverlayActive();
+          }
+        })
+        .catch(() => {});
+
+      pressKeysToCopyItemText(
+        entry.keepModKeys
+          ? entry.shortcut.split(" + ").filter((key) => isModKey(key))
+          : undefined,
+        this.gameConfig.showModsKey,
+      );
+    } else if (
+      entry.action.type === "ocr-text" &&
+      entry.action.target === "heist-gems"
+    ) {
+      if (process.platform !== "win32") return;
+
+      const { action } = entry;
+      const pressTime = Date.now();
+      const imageData = this.poeWindow.screenshot();
+      this.ocrWorker
+        .findHeistGems({
+          width: this.poeWindow.bounds.width,
+          height: this.poeWindow.bounds.height,
+          data: imageData,
+        })
+        .then((result) => {
+          this.server.sendEventTo("last-active", {
+            name: "MAIN->CLIENT::ocr-text",
+            payload: {
+              target: action.target,
+              pressTime,
+              ocrTime: result.elapsed,
+              paragraphs: result.recognized.map((p) => p.text),
+            },
+          });
+        })
+        .catch(() => {});
+    }
+  }
+
+  private async copyItemHyprland(target: string) {
+    const position = await HyprlandOverlay.cursorInTarget();
+    const clipboard = await this.clipboard.readItemTextWayland(
+      async () => await sendKeys(["Ctrl + C"]),
+    );
+    this.server.sendEventTo("last-active", {
+      name: "MAIN->CLIENT::item-text",
+      payload: { target, clipboard, position, focusOverlay: true },
+    });
+    if (this.overlay.wasUsedRecently) {
+      this.overlay.assertOverlayActive();
+    }
+  }
+
+  private scrollStash(key: string) {
+    hyprJson<{ x: number; y: number }>("cursorpos")
+      .then(async (cursor) => {
+        if (!isStashArea(cursor, this.poeWindow)) return await sendKeys([key]);
+      })
+      .catch(() => {});
+  }
+
   private unregister() {
+    if (this.hyprland) {
+      this.hyprland.unregister();
+      return;
+    }
     globalShortcut.unregisterAll();
   }
 }
@@ -313,7 +401,10 @@ function pressKeysToCopyItemText(
   }, 10);
 }
 
-function isStashArea(mouse: UiohookWheelEvent, poeWindow: GameWindow): boolean {
+function isStashArea(
+  mouse: Pick<UiohookWheelEvent, "x" | "y">,
+  poeWindow: GameWindow,
+): boolean {
   if (
     !poeWindow.bounds ||
     mouse.x > poeWindow.bounds.x + poeWindow.uiSidebarWidth

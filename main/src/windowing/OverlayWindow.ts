@@ -1,9 +1,8 @@
 import path from "path";
 import { BrowserWindow, dialog, shell, Menu } from "electron";
-import {
-  OverlayController,
-  OVERLAY_WINDOW_OPTS,
-} from "electron-overlay-window";
+import { OVERLAY_WINDOW_OPTS } from "electron-overlay-window";
+import { OverlayController } from "./overlay-controller";
+import { isHyprland } from "../hyprland/HyprlandIpc";
 import type { ServerEvents } from "../server";
 import type { Logger } from "../RemoteLogger";
 import type { GameWindow } from "./GameWindow";
@@ -206,7 +205,7 @@ export class OverlayWindow {
   };
 
   private syncWindowVisibility() {
-    if (!this.window || !this.hideOverlayOnBlur) return;
+    if (!this.window || !this.hideOverlayOnBlur || isHyprland) return;
 
     if (
       this.isInteractable ||
@@ -219,7 +218,12 @@ export class OverlayWindow {
   }
 
   private showOverlay() {
-    if (!this.window || this.window.isVisible() || !this.hideOverlayOnBlur)
+    if (
+      !this.window ||
+      this.window.isVisible() ||
+      !this.hideOverlayOnBlur ||
+      isHyprland
+    )
       return;
 
     this.window.showInactive();

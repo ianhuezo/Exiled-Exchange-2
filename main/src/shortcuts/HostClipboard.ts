@@ -1,4 +1,5 @@
 import { clipboard, Clipboard } from "electron";
+import { wlCopy, wlPaste } from "../hyprland/WlClipboard";
 import type { Logger } from "../RemoteLogger";
 
 const POLL_DELAY = 48;
@@ -105,6 +106,62 @@ export class HostClipboard {
   updateDelay(delay: number) {
     this.initialDelay = delay;
   }
+
+  async readItemTextWayland(copy: () => Promise<unknown>): Promise<string> {
+    if (this.pollPromise) {
+      return await this.pollPromise;
+    }
+
+    this.pollPromise = (async () => {
+      const current = await wlPaste();
+      const textBefore = isPoeItem(current) ? "" : current;
+      await wlCopy(`__EE2_FORCE_EMPTY_${Date.now()}`);
+      await copy();
+      await sleep(this.initialDelay);
+
+      for (let elapsed = 0; elapsed < POLL_LIMIT; elapsed += POLL_DELAY) {
+        const textAfter = await wlPaste();
+        if (isPoeItem(textAfter)) {
+          if (this.shouldRestore) await wlCopy(textBefore);
+          return textAfter;
+        }
+        await sleep(POLL_DELAY);
+      }
+
+      if (this.shouldRestore) await wlCopy(textBefore);
+      this.logger.write("warn [ClipboardPoller] No item text found.");
+      throw new Error("Reading clipboard timed out");
+    })().finally(() => {
+      this.pollPromise = undefined;
+    });
+
+    return await this.pollPromise;
+  }
+
+  async restoreShortlyWayland(
+    cb: (writeText: (text: string) => Promise<void>) => Promise<void>,
+  ) {
+    if (!this.isRestored) {
+      return;
+    }
+
+    this.isRestored = false;
+    const saved = this.shouldRestore ? await wlPaste() : "";
+    try {
+      await cb(wlCopy);
+    } finally {
+      setTimeout(() => {
+        if (this.shouldRestore) {
+          wlCopy(saved).catch(() => undefined);
+        }
+        this.isRestored = true;
+      }, RESTORE_AFTER);
+    }
+  }
+}
+
+async function sleep(ms: number) {
+  return await new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 function isPoeItem(text: string) {
