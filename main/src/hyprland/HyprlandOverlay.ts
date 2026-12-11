@@ -29,6 +29,7 @@ class HyprlandOverlayController {
   private window?: BrowserWindow;
   private title = "";
   private overlayRequested = false;
+  private stayFocusedLifted = false;
   private showToken = 0;
 
   attachByTitle(
@@ -92,6 +93,12 @@ class HyprlandOverlayController {
     this.overlayRequested = false;
     this.showToken++;
     if (this.window?.isVisible()) this.window.hide();
+    if (this.stayFocusedLifted && this.targetAddress) {
+      hyprRequest(
+        `dispatch setprop address:${this.targetAddress} stay_focused unset`,
+      ).catch(() => undefined);
+    }
+    this.stayFocusedLifted = false;
   }
 
   private async sync() {
@@ -152,6 +159,12 @@ class HyprlandOverlayController {
         `dispatch resizewindowpixel exact ${width} ${height},address:${overlay.address}`,
         `dispatch movewindowpixel exact ${x} ${y},address:${overlay.address}`,
       );
+    }
+    if (this.targetAddress) {
+      commands.push(
+        `dispatch setprop address:${this.targetAddress} stay_focused 0`,
+      );
+      this.stayFocusedLifted = true;
     }
     commands.push(
       `dispatch setprop address:${overlay.address} no_focus 0`,
