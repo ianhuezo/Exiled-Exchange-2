@@ -57,7 +57,7 @@ export default defineComponent({
       if (c.cap === "better")
         return `${c.sellers ? "" : "no close matches; "}a better listing asks this, go under it`;
       if (c.cap === "stale")
-        return "a similar listing has sat unsold at this price for over a day";
+        return "a similar listing has sat unsold at this price for over a day, go under it";
       return `middle of the first cluster of similar asks, ${c.sellers} sellers${
         c.skipped ? `, ${c.skipped} lower outliers skipped` : ""
       }`;

@@ -301,6 +301,7 @@ export async function chooseLevel(
   filters: ItemFilters,
   stats: StatFilter[],
   top: StatFilter[],
+  stale: () => boolean = () => false,
 ) {
   const totals = new Map<number, number>();
   const count = async (k: number) => {
@@ -319,8 +320,9 @@ export async function chooseLevel(
   };
 
   let level = Math.min(2, top.length);
-  if (!spareBudget(1, 0)) return { level, totals };
+  if (stale() || !spareBudget(1, 0)) return { level, totals };
   const first = await count(level);
+  if (stale()) return { level, totals };
   if (first >= MIN_COMPARABLES && top.length > level && spareBudget(1, 0)) {
     if ((await count(level + 1)) >= MIN_COMPARABLES) level += 1;
   } else if (first < MIN_COMPARABLES && level > 1 && spareBudget(1, 0)) {

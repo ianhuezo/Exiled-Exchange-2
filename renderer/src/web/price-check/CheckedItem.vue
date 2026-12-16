@@ -168,14 +168,16 @@ export default defineComponent({
       item: ParsedItem,
       filters: ItemFilters,
       stats: StatFilter[],
+      stale: () => boolean,
     ) {
-      const drivers = await findPriceDrivers(item, filters, stats).catch(
+      if (stale()) return;
+      const drivers = await findPriceDrivers(item, filters, stats, stale).catch(
         (e) => {
           console.warn(e);
           return [];
         },
       );
-      if (props.item !== item || doSearch.value) return;
+      if (stale()) return;
       for (const { filter, effect, strong } of drivers) {
         filter.priceImpact = { effect, strong };
       }
@@ -185,25 +187,24 @@ export default defineComponent({
       item: ParsedItem,
       filters: ItemFilters,
       stats: StatFilter[],
+      stale: () => boolean,
     ) {
       nearItemLevel(item, filters, stats);
       const top = desiredMods(item, stats);
       if (!top.length) return;
       checkLevel(stats, top, Math.min(2, top.length));
       const before = stats.map((s) => s.disabled).join();
-      const { level } = await chooseLevel(item, filters, stats, top).catch(
-        (e) => {
-          console.warn(e);
-          return { level: 0 };
-        },
-      );
-      if (
-        level &&
-        props.item === item &&
-        !doSearch.value &&
-        itemStats.value === stats &&
-        stats.map((s) => s.disabled).join() === before
-      ) {
+      const { level } = await chooseLevel(
+        item,
+        filters,
+        stats,
+        top,
+        stale,
+      ).catch((e) => {
+        console.warn(e);
+        return { level: 0 };
+      });
+      if (level && !stale() && stats.map((s) => s.disabled).join() === before) {
         checkLevel(stats, top, level);
       }
     }
@@ -265,9 +266,13 @@ export default defineComponent({
             item.rarity === ItemRarity.Magic) &&
           presets.value.active === "filters.preset_pseudo"
         ) {
-          applyDesirability(item, itemFilters.value, itemStats.value).then(() =>
-            applyPriceDrivers(item, itemFilters.value, itemStats.value),
-          );
+          const filters = itemFilters.value;
+          const stats = itemStats.value;
+          const stale = () =>
+            props.item !== item || doSearch.value || itemStats.value !== stats;
+          applyDesirability(item, filters, stats, stale)
+            .then(() => applyPriceDrivers(item, filters, stats, stale))
+            .catch((e) => console.warn(e));
         }
         performance.mark("checked-item-switch-item-end");
       },

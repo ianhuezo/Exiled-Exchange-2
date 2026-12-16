@@ -105,7 +105,15 @@
   </tr>
   <div ref="content">
     <!-- isHovered is mostly used here to prevent tooltip from rendering on initial load, tooltip is kinda expensive to mount -->
-    <tooltip-item :result="result" v-if="isHovered || pinned" />
+    <tooltip-item
+      :result="result"
+      v-if="
+        pinned ||
+        (isHovered &&
+          tooltipOption !== 'off' &&
+          (tooltipOption !== 'keybind' || isShiftPressed))
+      "
+    />
   </div>
 </template>
 
@@ -184,25 +192,26 @@ export default defineComponent({
       }
       pinned.value = true;
       instance.enable();
-      instance.setProps({ trigger: "manual" });
+      instance.setProps({ trigger: "manual", hideOnClick: false });
       nextTick(() => instance.show());
     }
 
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Shift") {
         instance.enable();
-        if (isHovered.value) {
-          instance.show();
-        }
         isShiftPressed.value = true;
+        if (isHovered.value) {
+          nextTick(() => instance.show());
+        }
       }
     };
 
     const handleKeyUp = (event: KeyboardEvent) => {
       if (event.key === "Shift") {
+        isShiftPressed.value = false;
+        if (pinned.value) return;
         instance.hide();
         instance.disable();
-        isShiftPressed.value = false;
       }
     };
 
@@ -224,10 +233,13 @@ export default defineComponent({
         delay: [0, 0],
         animation: false,
         maxWidth: "none",
+        onClickOutside() {
+          if (pinned.value) instance.hide();
+        },
         onHidden() {
           if (instance.props.trigger !== "manual") return;
           pinned.value = false;
-          instance.setProps({ trigger: "mouseenter" });
+          instance.setProps({ trigger: "mouseenter", hideOnClick: true });
           if (tooltipOption.value === "keybind" && !isShiftPressed.value) {
             instance.disable();
           }
@@ -253,6 +265,7 @@ export default defineComponent({
       ItemCategory,
       pinned,
       togglePin,
+      tooltipOption,
       isGem: computed(
         () => props.item.category && GEM.has(props.item.category),
       ),

@@ -28,6 +28,7 @@ const FETCH_RESERVE = 2;
 const MIN_SAMPLES = 15;
 const MIN_LOG_EFFECT = Math.log(1.15);
 const RIDGE = 0.05;
+const YIELD_EVERY = 10;
 const TAU = 0.25;
 const FLOOR_TAU = 0.5;
 const FLOOR_SHARE = 0.2;
@@ -66,6 +67,7 @@ export async function findPriceDrivers(
   item: ParsedItem,
   filters: ItemFilters,
   stats: StatFilter[],
+  stale: () => boolean = () => false,
 ): Promise<PriceDriver[]> {
   const features = stats
     .filter((s) => s.tag !== FilterTag.Implicit)
@@ -76,6 +78,7 @@ export async function findPriceDrivers(
   const key = classKey(item, filters);
   const sample = await classSample(item, filters, stats);
   poolListings(key, SAMPLE_GROUP, sample.listings, sample.at);
+  if (stale()) return [];
 
   const now = Date.now();
   const rows = [...(pools.get(key)?.values() ?? [])]
@@ -117,7 +120,7 @@ export async function findPriceDrivers(
 
   const floor = Math.min(...y);
   const onFloor = y.filter((v) => v < floor + Math.log(1.05)).length;
-  const fit = quantileRidge(
+  const fit = await quantileRidge(
     X,
     y,
     onFloor > y.length * FLOOR_SHARE ? FLOOR_TAU : TAU,
@@ -443,7 +446,7 @@ interface Fit {
   A: number[][];
 }
 
-function quantileRidge(
+async function quantileRidge(
   X: number[][],
   y: number[],
   tau: number,
@@ -451,6 +454,8 @@ function quantileRidge(
 ) {
   let fit = ridge(X, y, recency);
   for (let it = 0; it < 100; it++) {
+    if (it % YIELD_EVERY === 0)
+      await new Promise((resolve) => setTimeout(resolve, 0));
     const w = residuals(fit, X, y).map(
       (r, k) =>
         (recency[k] * (r >= 0 ? tau : 1 - tau)) / Math.max(Math.abs(r), 0.05),
@@ -491,23 +496,34 @@ function residuals(fit: Fit, X: number[][], y: number[]) {
 }
 
 function ridge(X: number[][], y: number[], w: number[]): Fit {
-  const W = w.reduce((a, b) => a + b);
-  const xMean = X[0].map(
-    (_, j) => X.reduce((s, row, k) => s + w[k] * row[j], 0) / W,
-  );
-  const yMean = y.reduce((s, v, k) => s + w[k] * v, 0) / W;
-  const A = xMean.map((_, i) =>
-    xMean.map((_, j) =>
-      X.reduce(
-        (s, row, k) => s + w[k] * (row[i] - xMean[i]) * (row[j] - xMean[j]),
-        0,
-      ),
-    ),
-  );
-  A.forEach((row, i) => (row[i] = row[i] * (1 + RIDGE) + 1e-9));
-  const b = xMean.map((_, i) =>
-    X.reduce((s, row, k) => s + w[k] * (row[i] - xMean[i]) * (y[k] - yMean), 0),
-  );
+  const p = X[0].length;
+  let W = 0;
+  let yMean = 0;
+  const xMean = new Float64Array(p);
+  for (let k = 0; k < X.length; k++) {
+    W += w[k];
+    yMean += w[k] * y[k];
+    for (let j = 0; j < p; j++) xMean[j] += w[k] * X[k][j];
+  }
+  yMean /= W;
+  for (let j = 0; j < p; j++) xMean[j] /= W;
+  const A = Array.from({ length: p }, () => new Array<number>(p).fill(0));
+  const b = new Array<number>(p).fill(0);
+  const d = new Float64Array(p);
+  for (let k = 0; k < X.length; k++) {
+    for (let j = 0; j < p; j++) d[j] = X[k][j] - xMean[j];
+    const dy = y[k] - yMean;
+    for (let i = 0; i < p; i++) {
+      const wd = w[k] * d[i];
+      b[i] += wd * dy;
+      const Ai = A[i];
+      for (let j = i; j < p; j++) Ai[j] += wd * d[j];
+    }
+  }
+  for (let i = 0; i < p; i++) {
+    for (let j = 0; j < i; j++) A[i][j] = A[j][i];
+    A[i][i] = A[i][i] * (1 + RIDGE) + 1e-9;
+  }
   const beta = solve(A, b);
   const intercept = yMean - beta.reduce((s, bj, j) => s + bj * xMean[j], 0);
   return { beta, intercept, A };

@@ -37,6 +37,8 @@ export interface HyprBind {
   arg: string;
 }
 
+const REQUEST_TIMEOUT_MS = 2000;
+
 let queue: Promise<unknown> = Promise.resolve();
 
 async function send(command: string): Promise<string> {
@@ -44,6 +46,9 @@ async function send(command: string): Promise<string> {
     const chunks: Buffer[] = [];
     const socket = net.createConnection(path.join(SOCKET_DIR, ".socket.sock"));
     socket.on("connect", () => socket.write(command));
+    socket.setTimeout(REQUEST_TIMEOUT_MS, () =>
+      socket.destroy(new Error(`Hyprland request timed out: ${command}`)),
+    );
     socket.on("data", (chunk) => chunks.push(chunk));
     socket.on("end", () => {
       resolve(Buffer.concat(chunks).toString());
