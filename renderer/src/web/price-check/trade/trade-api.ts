@@ -9,16 +9,22 @@ import {
   requestTradeResultList,
   requestResults,
 } from "@/web/price-check/trade/pathofexile-trade";
+import { nearMatch } from "./comparables";
+import { spareBudget } from "./price-drivers";
 
 const API_FETCH_LIMIT = 100;
 const MIN_NOT_GROUPED = 7;
 const MIN_GROUPED = 10;
+const NEAR_MIN_EXACT = 3;
 
 export function useTradeApi() {
   let searchId = 0;
   const error = shallowRef<string | null>(null);
   const searchResult = shallowRef<SearchResult | null>(null);
   const fetchResults = shallowRef<PricingResult[]>([]);
+  const nearMods = shallowRef<StatFilter[]>([]);
+  const nearRequired = shallowRef<StatFilter>();
+  const priced = shallowRef(false);
 
   const groupedResults = computed(() => {
     const out: Array<PricingResult & { listedTimes: number }> = [];
@@ -61,7 +67,18 @@ export function useTradeApi() {
       fetchResults.value = _fetchResults;
 
       const _searchId = searchId;
+      const near = nearMatch(item, stats);
+      const widen =
+        near && near.mods.length >= 2 && spareBudget(2, 3) ? near : undefined;
+      priced.value = Boolean(near);
+      nearMods.value = widen?.mods ?? [];
+      nearRequired.value = widen?.required;
       const request = createTradeRequest(filters, stats, item);
+      widen?.transform(request);
+      const fetchOpts = {
+        accountName: AppConfig().accountName,
+        annotate: near?.annotate,
+      };
       const _searchResult = await requestTradeResultList(
         request,
         filters.trade.league,
@@ -78,7 +95,7 @@ export function useTradeApi() {
             ? requestResults(
                 _searchResult.id,
                 _searchResult.result.slice(0, 10),
-                { accountName: AppConfig().accountName },
+                fetchOpts,
               ).then((results) => {
                 _fetchResults.push(...results);
               })
@@ -88,7 +105,7 @@ export function useTradeApi() {
             ? requestResults(
                 _searchResult.id,
                 _searchResult.result.slice(10, 20),
-                { accountName: AppConfig().accountName },
+                fetchOpts,
               ).then(async (results) => {
                 await r1.then(() => {
                   _fetchResults.push(...results);
@@ -114,7 +131,7 @@ export function useTradeApi() {
           await requestResults(
             _searchResult.id,
             _searchResult.result.slice(fetched, fetched + 10),
-            { accountName: AppConfig().accountName },
+            fetchOpts,
           ).then((results) => {
             _fetchResults.push(...results);
           });
@@ -123,10 +140,38 @@ export function useTradeApi() {
         }
       }
       await fetchMore();
+
+      const exact = _fetchResults.filter((r) => r.nearMatch?.exact).length;
+      if (
+        widen &&
+        exact < NEAR_MIN_EXACT &&
+        fetched < _searchResult.result.length
+      ) {
+        const plain = await requestTradeResultList(
+          createTradeRequest(filters, stats, item),
+          filters.trade.league,
+        );
+        if (_searchId !== searchId) return;
+        const shown = new Set(_fetchResults.map((r) => r.id));
+        const ids = plain.result.slice(0, 10).filter((id) => !shown.has(id));
+        if (ids.length) {
+          _fetchResults.push(
+            ...(await requestResults(plain.id, ids, fetchOpts)),
+          );
+        }
+      }
     } catch (err) {
       error.value = (err as Error).message;
     }
   }
 
-  return { error, searchResult, groupedResults, search };
+  return {
+    error,
+    searchResult,
+    groupedResults,
+    nearMods,
+    nearRequired,
+    priced,
+    search,
+  };
 }

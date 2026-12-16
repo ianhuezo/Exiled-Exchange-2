@@ -568,6 +568,8 @@ export interface PricingResult {
   displayItem?: DisplayItem;
   inDemand?: boolean;
   gone?: boolean;
+  nearMatch?: { exact: boolean; missing?: StatFilter };
+  priceDivines?: number;
 }
 
 export function createTradeRequest(
@@ -1355,7 +1357,12 @@ export async function requestFetchResults(
 export async function requestResults(
   queryId: string,
   resultIds: string[],
-  opts: { accountName: string },
+  opts: {
+    accountName: string;
+    annotate?: (
+      raw: FetchResult,
+    ) => Pick<PricingResult, "nearMatch" | "priceDivines">;
+  },
 ): Promise<PricingResult[]> {
   const { cachedCurrencyByQuery, xchgRateCurrency } = usePoeninja();
   // Solves cached results showing random incorrect values
@@ -1364,6 +1371,7 @@ export async function requestResults(
   const data = await requestFetchResults(queryId, resultIds);
 
   return data.map<PricingResult>((result) => {
+    const annotation = opts.annotate?.(result);
     let displayItem: DisplayItem | undefined;
     try {
       displayItem = parseFetchResult(result);
@@ -1441,6 +1449,7 @@ export async function requestResults(
       displayItem,
       inDemand: result.listing.in_demand,
       gone: result.gone,
+      ...annotation,
     };
   });
 }

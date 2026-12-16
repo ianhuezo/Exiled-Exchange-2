@@ -165,6 +165,13 @@ function classSample(
 
 const spent = { search: [] as number[], fetch: [] as number[] };
 
+export function spareBudget(searches: number, fetches: number) {
+  return (
+    fits(RATE_LIMIT_RULES.SEARCH, spent.search, searches, SEARCH_RESERVE) &&
+    fits(RATE_LIMIT_RULES.FETCH, spent.fetch, fetches, FETCH_RESERVE)
+  );
+}
+
 function sampleSize() {
   for (const size of [SAMPLE_SIZE.full, SAMPLE_SIZE.reduced]) {
     if (fits(RATE_LIMIT_RULES.FETCH, spent.fetch, size / 10, FETCH_RESERVE)) {

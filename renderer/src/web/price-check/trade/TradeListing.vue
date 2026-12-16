@@ -10,6 +10,13 @@
       <div class="flex-1"></div>
       <trade-links v-if="list" :get-link="makeTradeLink" />
     </div>
+    <list-price
+      v-if="list && priced"
+      :item="item"
+      :results="rawResults"
+      :mods="nearMods"
+      :top="nearRequired"
+    />
 
     <div class="layout-column overflow-y-auto overflow-x-hidden">
       <table class="table-stripped w-full">
@@ -150,6 +157,7 @@ import { useTradeApi } from "./trade-api";
 import { GEM, GRANTS_REAL_SKILL } from "@/parser/meta";
 import ItemSumPrice from "@/web/ui/ItemSumPrice.vue";
 import ExtractionValue from "./ExtractionValue.vue";
+import ListPrice from "./ListPrice.vue";
 
 const slowdown = artificialSlowdown(900);
 
@@ -158,6 +166,7 @@ const SHOW_RESULTS = 20;
 export default defineComponent({
   components: {
     ExtractionValue,
+    ListPrice,
     ItemQuickPrice,
     ItemSumPrice,
     OnlineFilter,
@@ -190,7 +199,15 @@ export default defineComponent({
       { immediate: true },
     );
 
-    const { error, searchResult, groupedResults, search } = useTradeApi();
+    const {
+      error,
+      searchResult,
+      groupedResults,
+      nearMods,
+      nearRequired,
+      priced,
+      search,
+    } = useTradeApi();
 
     const showBrowser = inject<(url: string) => void>("builtin-browser")!;
 
@@ -230,6 +247,10 @@ export default defineComponent({
     return {
       t,
       list: searchResult,
+      nearMods,
+      nearRequired,
+      priced,
+      rawResults: groupedResults,
       groupedResults: computed(() => {
         if (!slowdown.isReady.value) {
           return Array<undefined>(SHOW_RESULTS);

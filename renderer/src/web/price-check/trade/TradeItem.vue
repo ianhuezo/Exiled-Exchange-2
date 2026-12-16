@@ -2,6 +2,7 @@
   <!-- Render nothing directly, all behavior is applied to the element passed via ref -->
   <tr
     ref="target"
+    :class="{ 'opacity-50': nearMiss }"
     @mouseenter="isHovered = true"
     @mouseleave="isHovered = false"
   >
@@ -25,6 +26,12 @@
         class="-mr-2 rounded bg-gray-400 px-1 text-gray-800"
         ><span class="font-sans">×</span> {{ result.listedTimes }}</span
       ><i v-else-if="!result.hasNote" class="fas fa-question" />
+      <span
+        v-if="nearMiss"
+        class="ml-1 inline-block truncate align-bottom text-xs text-gray-400"
+        style="max-width: 9rem"
+        >no {{ nearMiss }}</span
+      >
     </td>
     <td v-if="item.stackSize" class="px-2 text-right">
       {{ result.stackSize }}
@@ -123,6 +130,7 @@ import { AppConfig } from "@/web/Config";
 import { ItemCategory } from "@/parser";
 import TooltipItem from "./TooltipItem.vue";
 import { GEM, GRANTS_REAL_SKILL } from "@/parser/meta";
+import { modLabel } from "./comparables";
 
 export default defineComponent({
   name: "TradeItem",
@@ -222,6 +230,11 @@ export default defineComponent({
       isHovered,
       isShiftPressed,
       ItemCategory,
+      nearMiss: computed(() => {
+        const match = props.result.nearMatch;
+        if (!match || match.exact) return "";
+        return match.missing ? modLabel(match.missing) : "match";
+      }),
       isGem: computed(
         () => props.item.category && GEM.has(props.item.category),
       ),

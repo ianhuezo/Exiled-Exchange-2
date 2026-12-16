@@ -1,8 +1,9 @@
-import { ParsedItem } from "@/parser";
+import { ItemRarity, ParsedItem } from "@/parser";
 import { ItemFilters, StatFilter } from "../filters/interfaces";
 import {
   createTradeRequest,
   FetchResult,
+  PricingResult,
   requestFetchResults,
   requestTradeResultList,
 } from "./pathofexile-trade";
@@ -47,14 +48,36 @@ export function comparableMods(stats: StatFilter[]) {
     .map(({ s }) => s);
 }
 
-export async function analyzeComparables(
-  item: ParsedItem,
-  filters: ItemFilters,
-  stats: StatFilter[],
-  report: Report,
-): Promise<ComparableGroup[]> {
-  const mods = comparableMods(stats);
-  const readers = new Map(
+export function nearMatch(item: ParsedItem, stats: StatFilter[]) {
+  if (item.rarity !== ItemRarity.Rare && item.rarity !== ItemRarity.Magic) {
+    return undefined;
+  }
+  const readers = statReaders(stats.filter((s) => !s.disabled && !s.option));
+  const top = [...readers.keys()]
+    .filter((s) => s.priceImpact?.strong)
+    .sort((a, b) => b.priceImpact!.effect - a.priceImpact!.effect)[0];
+  const mods = [...readers.keys()].filter((s) => readers.size < 3 || s !== top);
+  return {
+    mods,
+    required: mods.includes(top!) ? undefined : top,
+    transform: (body: TradeRequest) => allButOne(body, mods),
+    annotate: (raw: FetchResult) => {
+      const values = listingMods(raw.item);
+      const missing = mods.filter(
+        (s) => !meets(s, readers.get(s)!(values, raw.item)),
+      );
+      return {
+        nearMatch: { exact: !missing.length, missing: missing[0] },
+        priceDivines:
+          raw.listing.price &&
+          priceInDivines(raw.listing.price.currency, raw.listing.price.amount),
+      };
+    },
+  };
+}
+
+function statReaders(mods: StatFilter[]) {
+  return new Map(
     mods
       .filter(
         (s) => s.tradeId.length === 1 && !s.tradeId[0].startsWith("item."),
@@ -65,23 +88,36 @@ export async function analyzeComparables(
           m[1] != null,
       ),
   );
+}
+
+function allButOne(body: TradeRequest, mods: StatFilter[]) {
+  if (mods.length < 2) return;
+  const ids = new Set(mods.map((s) => s.tradeId[0]));
+  const and = body.query.stats[0];
+  const counted = and.filters.filter((f) => !f.disabled && ids.has(f.id));
+  and.filters = and.filters.filter((f) => !counted.includes(f));
+  body.query.stats.push({
+    type: "count",
+    value: { min: counted.length - 1 },
+    filters: counted,
+  });
+}
+
+export async function analyzeComparables(
+  item: ParsedItem,
+  filters: ItemFilters,
+  stats: StatFilter[],
+  report: Report,
+): Promise<ComparableGroup[]> {
+  const mods = comparableMods(stats);
+  const readers = statReaders(mods);
   const request = (open: StatFilter[]) => {
     const body = createTradeRequest(
       filters,
       stats.map((s) => (mods.includes(s) ? { ...s, disabled: false } : s)),
       item,
     );
-    if (open.length >= 2) {
-      const ids = new Set(open.map((s) => s.tradeId[0]));
-      const and = body.query.stats[0];
-      const counted = and.filters.filter((f) => !f.disabled && ids.has(f.id));
-      and.filters = and.filters.filter((f) => !counted.includes(f));
-      body.query.stats.push({
-        type: "count",
-        value: { min: counted.length - 1 },
-        filters: counted,
-      });
-    }
+    allButOne(body, open);
     return body;
   };
 
@@ -149,8 +185,10 @@ export async function analyzeComparables(
   return groups;
 }
 
+type TradeRequest = ReturnType<typeof createTradeRequest>;
+
 async function cheapest(
-  body: ReturnType<typeof createTradeRequest>,
+  body: TradeRequest,
   filters: ItemFilters,
   report: Report,
   count: number,
@@ -181,9 +219,9 @@ async function cheapest(
   return { search, prices };
 }
 
-function floorOf(prices: number[]) {
+export function floorOf(prices: number[]) {
   const sorted = [...prices].sort((a, b) => a - b).slice(0, FLOOR_OF);
-  return sorted.length ? sorted[sorted.length >> 1] : undefined;
+  return sorted.length ? sorted[(sorted.length - 1) >> 1] : undefined;
 }
 
 function meets(s: StatFilter, value: number) {
@@ -216,4 +254,31 @@ async function waitForRoom(report: Report) {
 
 function reserve(limiters: Set<RateLimiter>, count: number) {
   return [...limiters].some((rl) => rl.window >= 60) ? count : 0;
+}
+
+const MIN_FOR_BOUND = 2;
+
+export function summarizeListing(results: PricingResult[], mods: StatFilter[]) {
+  const priced = results.filter((r) => r.nearMatch && r.priceDivines);
+  if (!priced.length) return undefined;
+  const exact = priced
+    .filter((r) => r.nearMatch!.exact)
+    .map((r) => r.priceDivines!);
+  const groups = mods
+    .map((mod) => {
+      const prices = priced
+        .filter((r) => r.nearMatch!.missing === mod)
+        .map((r) => r.priceDivines!);
+      return { mod, count: prices.length, floor: floorOf(prices) };
+    })
+    .sort((a, b) => (a.floor ?? Infinity) - (b.floor ?? Infinity));
+  const bounds = groups
+    .filter((g) => g.count >= MIN_FOR_BOUND)
+    .map((g) => g.floor!);
+  return {
+    listAt: floorOf(exact),
+    exactCount: exact.length,
+    lower: bounds.length ? Math.max(...bounds) : undefined,
+    groups,
+  };
 }
