@@ -11,8 +11,10 @@ import {
   requestFetchResults,
   requestTradeResultList,
 } from "./pathofexile-trade";
+import { RATE_LIMIT_RULES } from "./common";
 
-const SAMPLE_SIZE = 40;
+const SAMPLE_SIZE = { full: 100, reduced: 40 };
+const FULL_SAMPLE_SPARE = 0.6;
 const MIN_SAMPLES = 15;
 const MAX_DRIVERS = 4;
 const MIN_LOG_EFFECT = Math.log(1.15);
@@ -75,7 +77,7 @@ export async function findPriceDrivers(
   body.sort = { indexed: "desc" };
 
   const search = await requestTradeResultList(body, filters.trade.league);
-  const sampleIds = search.result.slice(0, SAMPLE_SIZE);
+  const sampleIds = search.result.slice(0, sampleSize());
   const listings: FetchResult[] = [];
   for (let i = 0; i < sampleIds.length; i += 10) {
     listings.push(
@@ -110,6 +112,13 @@ export async function findPriceDrivers(
     .sort((a, b) => b.effect - a.effect);
   const picked = ranked.filter((d) => d.strong).slice(0, MAX_DRIVERS);
   return ranked.map((d) => ({ ...d, enable: picked.includes(d) }));
+}
+
+function sampleSize() {
+  const spare = [...RATE_LIMIT_RULES.FETCH]
+    .filter((rl) => rl.window >= 60)
+    .every((rl) => rl.available >= rl.max * FULL_SAMPLE_SPARE);
+  return spare ? SAMPLE_SIZE.full : SAMPLE_SIZE.reduced;
 }
 
 function toFeature(filter: StatFilter): Feature | undefined {
