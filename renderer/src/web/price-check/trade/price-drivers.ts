@@ -12,9 +12,12 @@ import {
   requestTradeResultList,
 } from "./pathofexile-trade";
 import { RATE_LIMIT_RULES } from "./common";
+import { RateLimiter } from "./RateLimiter";
 
 const SAMPLE_SIZE = { full: 100, reduced: 40 };
 const FULL_SAMPLE_SPARE = 0.6;
+const SEARCH_RESERVE = 1;
+const FETCH_RESERVE = 2;
 const MIN_SAMPLES = 15;
 const MAX_DRIVERS = 4;
 const MIN_LOG_EFFECT = Math.log(1.15);
@@ -76,8 +79,13 @@ export async function findPriceDrivers(
     : [];
   body.sort = { indexed: "desc" };
 
+  const size = sampleSize();
+  if (!size || !leavesRoom(1 + SEARCH_RESERVE, RATE_LIMIT_RULES.SEARCH)) {
+    return [];
+  }
+
   const search = await requestTradeResultList(body, filters.trade.league);
-  const sampleIds = search.result.slice(0, sampleSize());
+  const sampleIds = search.result.slice(0, size);
   const listings: FetchResult[] = [];
   for (let i = 0; i < sampleIds.length; i += 10) {
     listings.push(
@@ -115,10 +123,22 @@ export async function findPriceDrivers(
 }
 
 function sampleSize() {
-  const spare = [...RATE_LIMIT_RULES.FETCH]
+  const fetch = RATE_LIMIT_RULES.FETCH;
+  const spare = [...fetch]
     .filter((rl) => rl.window >= 60)
     .every((rl) => rl.available >= rl.max * FULL_SAMPLE_SPARE);
-  return spare ? SAMPLE_SIZE.full : SAMPLE_SIZE.reduced;
+  if (spare && leavesRoom(SAMPLE_SIZE.full / 10 + FETCH_RESERVE, fetch)) {
+    return SAMPLE_SIZE.full;
+  }
+  if (leavesRoom(SAMPLE_SIZE.reduced / 10 + FETCH_RESERVE, fetch)) {
+    return SAMPLE_SIZE.reduced;
+  }
+  return 0;
+}
+
+function leavesRoom(count: number, limiters: Set<RateLimiter>) {
+  const synced = [...limiters].some((rl) => rl.window >= 60);
+  return !synced || RateLimiter.estimateTime(count, limiters) === 0;
 }
 
 function toFeature(filter: StatFilter): Feature | undefined {
