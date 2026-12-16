@@ -72,7 +72,7 @@ export default defineComponent({
     };
     const shown = (g: ComparableGroup) =>
       g.floor != null
-        ? price(g.floor)
+        ? `${g.estimated ? "≈ " : ""}${price(g.floor)}`
         : g.above != null
           ? `> ${price(g.above)}`
           : "—";
@@ -98,7 +98,11 @@ export default defineComponent({
           return {
             label: g.dropped ? `without ${modLabel(g.dropped)}` : "Every mod",
             listed:
-              g.total != null ? `${g.total} listed` : `${g.seen} in cheapest`,
+              g.total != null
+                ? `${g.total} listed`
+                : g.estimated
+                  ? "session model"
+                  : `${g.seen} in cheapest`,
             floor: shown(g),
             delta:
               change == null

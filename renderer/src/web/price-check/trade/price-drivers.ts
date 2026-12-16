@@ -30,6 +30,12 @@ const RIDGE = 0.05;
 const TAU = 0.25;
 const FLOOR_TAU = 0.5;
 const FLOOR_SHARE = 0.2;
+const SAMPLE_GROUP = "sample";
+const MIN_GROUP = 3;
+const MAX_GROUPS = 16;
+const POOL_MS = 6 * 60 * 60 * 1000;
+const POOL_MAX = 400;
+const RECENCY_HALF_LIFE_MS = 1 * 60 * 60 * 1000;
 const SUMMED_DOMAINS = /^(explicit|implicit|enchant|rune|mutated)\./;
 
 const PROPERTY_KEYS: Record<string, keyof FetchResultExtended> = {
@@ -64,21 +70,45 @@ export async function findPriceDrivers(
   const features = stats.map(toFeature).filter((f) => f != null);
   if (!features.length) return [];
 
-  const listings = await classSample(item, filters, stats);
+  const key = classKey(item, filters);
+  const sample = await classSample(item, filters, stats);
+  poolListings(key, SAMPLE_GROUP, sample.listings, sample.at);
+
+  const now = Date.now();
+  const rows = [...(pools.get(key)?.values() ?? [])]
+    .map((entry) => {
+      const { item: listing, listing: info } = entry.listing;
+      const value =
+        info.price && priceInDivines(info.price.currency, info.price.amount);
+      return value ? { entry, listing, value } : undefined;
+    })
+    .filter((r) => r != null);
+  const sizes = new Map<string, number>();
+  for (const { entry } of rows) {
+    sizes.set(entry.group, (sizes.get(entry.group) ?? 0) + 1);
+  }
+  const groups = [...sizes]
+    .filter(([group, n]) => group === SAMPLE_GROUP || n >= MIN_GROUP)
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, MAX_GROUPS)
+    .map(([group]) => group);
+  const baseline = groups.includes(SAMPLE_GROUP) ? SAMPLE_GROUP : groups[0];
+  const dummies = groups.filter((g) => g !== baseline);
 
   const X: number[][] = [];
   const y: number[] = [];
-  for (const { item: listing, listing: info } of listings) {
-    const value =
-      info.price && priceInDivines(info.price.currency, info.price.amount);
-    if (!value) continue;
+  const recency: number[] = [];
+  for (const { entry, listing, value } of rows) {
+    if (!groups.includes(entry.group)) continue;
     const mods = listingMods(listing);
-    X.push(
-      features.map((f) =>
+    X.push([
+      ...features.map((f) =>
         Math.min(3, Math.max(0, f.read(mods, listing) / f.own)),
       ),
-    );
+      ...dummies.map((g) => (g === entry.group ? 1 : 0)),
+    ]);
     y.push(Math.log(value));
+    recency.push(0.5 ** ((now - entry.at) / RECENCY_HALF_LIFE_MS));
   }
   if (y.length < MIN_SAMPLES) return [];
 
@@ -88,8 +118,9 @@ export async function findPriceDrivers(
     X,
     y,
     onFloor > y.length * FLOOR_SHARE ? FLOOR_TAU : TAU,
+    recency,
   );
-  const se = standardErrors(X, y, fit);
+  const se = standardErrors(X, y, fit, recency);
   const ranked = features
     .map((f, j) => ({
       filter: f.filter,
@@ -101,16 +132,57 @@ export async function findPriceDrivers(
   return ranked.map((d) => ({ ...d, enable: picked.includes(d) }));
 }
 
+const pools = new Map<
+  string,
+  Map<string, { at: number; group: string; listing: FetchResult }>
+>();
+
+export function classKey(item: ParsedItem, filters: ItemFilters) {
+  return `${filters.trade.league}|${item.category ?? item.info.refName}|${item.rarity}`;
+}
+
+export function poolListings(
+  key: string,
+  group: string,
+  listings: FetchResult[],
+  at = Date.now(),
+) {
+  const now = Date.now();
+  const pool = pools.get(key) ?? new Map();
+  for (const [id, entry] of pool) {
+    if (now - entry.at > POOL_MS) pool.delete(id);
+  }
+  for (const listing of listings) {
+    const seen = pool.get(listing.id);
+    if (seen && seen.at >= at) continue;
+    pool.delete(listing.id);
+    pool.set(listing.id, { at, group, listing });
+  }
+  while (pool.size > POOL_MAX) pool.delete(pool.keys().next().value!);
+  pools.set(key, pool);
+}
+
 const samples = new Map<
   string,
   { at: number; listings: Promise<FetchResult[]> }
 >();
 
-function classSample(
+async function classSample(
   item: ParsedItem,
   filters: ItemFilters,
   stats: StatFilter[],
-): Promise<FetchResult[]> {
+): Promise<{ at: number; listings: FetchResult[] }> {
+  const entry = sampleEntry(item, filters, stats);
+  return entry
+    ? { at: entry.at, listings: await entry.listings }
+    : { at: 0, listings: [] };
+}
+
+function sampleEntry(
+  item: ParsedItem,
+  filters: ItemFilters,
+  stats: StatFilter[],
+) {
   const body = createTradeRequest(
     filters,
     stats.map((s) => ({ ...s, disabled: true })),
@@ -119,7 +191,7 @@ function classSample(
   const { type_filters: typeFilters, trade_filters: tradeFilters } =
     body.query.filters;
   const category = typeFilters?.filters.category?.option;
-  if (!category && !body.query.type) return Promise.resolve([]);
+  if (!category && !body.query.type) return undefined;
   delete body.query.name;
   if (category) delete body.query.type;
   body.query.stats = [];
@@ -140,16 +212,14 @@ function classSample(
   const key = JSON.stringify([filters.trade.league, body]);
   const cached = samples.get(key);
   const age = cached ? Date.now() - cached.at : Infinity;
-  if (cached && age < SAMPLE_FRESH_MS) return cached.listings;
+  if (cached && age < SAMPLE_FRESH_MS) return cached;
 
   const size = sampleSize();
   if (
     !size ||
     !fits(RATE_LIMIT_RULES.SEARCH, spent.search, 1, SEARCH_RESERVE)
   ) {
-    return cached && age < SAMPLE_STALE_MS
-      ? cached.listings
-      : Promise.resolve([]);
+    return cached && age < SAMPLE_STALE_MS ? cached : undefined;
   }
 
   const listings = (async () => {
@@ -173,13 +243,14 @@ function classSample(
   for (const [k, v] of samples) {
     if (Date.now() - v.at > SAMPLE_STALE_MS) samples.delete(k);
   }
-  samples.set(key, { at: Date.now(), listings });
+  const entry = { at: Date.now(), listings };
+  samples.set(key, entry);
   listings.catch(() => {
-    if (samples.get(key)?.listings !== listings) return;
+    if (samples.get(key) !== entry) return;
     if (cached) samples.set(key, cached);
     else samples.delete(key);
   });
-  return listings;
+  return entry;
 }
 
 const spent = { search: [] as number[], fetch: [] as number[] };
@@ -364,27 +435,30 @@ interface Fit {
   A: number[][];
 }
 
-function quantileRidge(X: number[][], y: number[], tau: number) {
-  let fit = ridge(
-    X,
-    y,
-    y.map(() => 1),
-  );
+function quantileRidge(
+  X: number[][],
+  y: number[],
+  tau: number,
+  recency: number[],
+) {
+  let fit = ridge(X, y, recency);
   for (let it = 0; it < 100; it++) {
     const w = residuals(fit, X, y).map(
-      (r) => (r >= 0 ? tau : 1 - tau) / Math.max(Math.abs(r), 0.05),
+      (r, k) =>
+        (recency[k] * (r >= 0 ? tau : 1 - tau)) / Math.max(Math.abs(r), 0.05),
     );
     fit = ridge(X, y, w);
   }
   return fit;
 }
 
-function standardErrors(X: number[][], y: number[], fit: Fit) {
-  const { A } = ridge(
-    X,
-    y,
-    y.map(() => 1),
-  );
+function standardErrors(
+  X: number[][],
+  y: number[],
+  fit: Fit,
+  weights: number[],
+) {
+  const { A } = ridge(X, y, weights);
   const sd = 1.4826 * median(residuals(fit, X, y).map(Math.abs));
   return A.map(
     (_, j) =>

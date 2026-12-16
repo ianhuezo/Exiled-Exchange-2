@@ -5,12 +5,13 @@ import { ItemFilters, StatFilter } from "../filters/interfaces";
 import {
   SearchResult,
   PricingResult,
+  FetchResult,
   createTradeRequest,
   requestTradeResultList,
   requestResults,
 } from "@/web/price-check/trade/pathofexile-trade";
 import { nearMatch } from "./comparables";
-import { spareBudget } from "./price-drivers";
+import { classKey, poolListings, spareBudget } from "./price-drivers";
 
 const API_FETCH_LIMIT = 100;
 const MIN_NOT_GROUPED = 7;
@@ -76,9 +77,15 @@ export function useTradeApi() {
       const request = createTradeRequest(filters, stats, item);
       const plainRequest = widen && createTradeRequest(filters, stats, item);
       widen?.transform(request);
+      const pooled: FetchResult[] = [];
       const fetchOpts = {
         accountName: AppConfig().accountName,
-        annotate: near?.annotate,
+        annotate:
+          near &&
+          ((raw: FetchResult) => {
+            pooled.push(raw);
+            return near.annotate(raw);
+          }),
       };
       const _searchResult = await requestTradeResultList(
         request,
@@ -142,11 +149,17 @@ export function useTradeApi() {
       }
       await fetchMore();
 
-      const exact = _fetchResults.filter((r) => r.nearMatch?.exact).length;
+      if (near && fetched >= _searchResult.result.length) {
+        poolListings(classKey(item, filters), _searchResult.id, pooled);
+      }
+
+      const usable = _fetchResults.filter(
+        (r) => r.nearMatch?.exact || r.nearMatch?.missing?.priceImpact?.strong,
+      ).length;
       if (
         plainRequest &&
         _searchId === searchId &&
-        exact < NEAR_MIN_EXACT &&
+        usable < NEAR_MIN_EXACT &&
         fetched < _searchResult.result.length
       ) {
         const plain = await requestTradeResultList(
@@ -157,9 +170,13 @@ export function useTradeApi() {
         const shown = new Set(_fetchResults.map((r) => r.id));
         const ids = plain.result.slice(0, 10).filter((id) => !shown.has(id));
         if (ids.length) {
+          pooled.length = 0;
           _fetchResults.push(
             ...(await requestResults(plain.id, ids, fetchOpts)),
           );
+          if (plain.result.length <= 10) {
+            poolListings(classKey(item, filters), plain.id, pooled);
+          }
         }
       }
     } catch (err) {

@@ -9,10 +9,17 @@ import {
 } from "./pathofexile-trade";
 import { RATE_LIMIT_RULES } from "./common";
 import { RateLimiter } from "./RateLimiter";
-import { listingMods, priceInDivines, toFeature } from "./price-drivers";
+import {
+  classKey,
+  listingMods,
+  poolListings,
+  priceInDivines,
+  toFeature,
+} from "./price-drivers";
 
 const ROUND_FETCH = 20;
-const MAX_ROUNDS = 3;
+const PRIOR = 2;
+const LIST_QUANTILE_FROM = 8;
 const EXACT_FETCH = 10;
 const FLOOR_OF = 3;
 
@@ -22,6 +29,7 @@ export interface ComparableGroup {
   floor?: number;
   above?: number;
   total?: number;
+  estimated?: boolean;
 }
 
 interface Report {
@@ -56,9 +64,7 @@ export function nearMatch(item: ParsedItem, stats: StatFilter[]) {
     return undefined;
   }
   const readers = statReaders(stats.filter((s) => !s.disabled && !s.option));
-  const top = [...readers.keys()]
-    .filter((s) => s.priceImpact?.strong)
-    .sort((a, b) => b.priceImpact!.effect - a.priceImpact!.effect)[0];
+  const top = strongest(readers);
   const mods = [...readers.keys()].filter((s) => readers.size < 3 || s !== top);
   return {
     mods,
@@ -67,10 +73,21 @@ export function nearMatch(item: ParsedItem, stats: StatFilter[]) {
     annotate: (raw: FetchResult) => {
       const values = listingMods(raw.item);
       const missing = mods.filter(
-        (s) => !meets(s, readers.get(s)!(values, raw.item)),
+        (s) => !meets(s, readers.get(s)!.read(values, raw.item)),
       );
+      const short = missing[0] && readers.get(missing[0])!;
       return {
-        nearMatch: { exact: !missing.length, missing: missing[0] },
+        nearMatch: {
+          exact: !missing.length,
+          missing: missing[0],
+          shortfall:
+            short &&
+            1 -
+              Math.min(
+                1,
+                Math.max(0, short.read(values, raw.item) / short.own),
+              ),
+        },
         priceDivines:
           raw.listing.price &&
           priceInDivines(raw.listing.price.currency, raw.listing.price.amount),
@@ -85,7 +102,7 @@ function statReaders(mods: StatFilter[]) {
       .filter(
         (s) => s.tradeId.length === 1 && !s.tradeId[0].startsWith("item."),
       )
-      .map((s) => [s, toFeature(s)?.read] as const)
+      .map((s) => [s, toFeature(s)] as const)
       .filter(
         (m): m is readonly [StatFilter, NonNullable<(typeof m)[1]>] =>
           m[1] != null,
@@ -112,80 +129,100 @@ export async function analyzeComparables(
   stats: StatFilter[],
   report: Report,
 ): Promise<ComparableGroup[]> {
-  const mods = comparableMods(stats);
-  const readers = statReaders(mods);
-  const request = (open: StatFilter[]) => {
+  const readers = statReaders(comparableMods(stats));
+  const top = strongest(readers);
+  const open = [...readers.keys()].filter((s) => readers.size < 3 || s !== top);
+  const request = (counted: StatFilter[]) => {
     const body = createTradeRequest(
       filters,
       stats.map((s) => (readers.has(s) ? { ...s, disabled: false } : s)),
       item,
     );
-    allButOne(body, open);
+    allButOne(body, counted);
     return body;
   };
+  const key = classKey(item, filters);
 
-  const found = new Map<StatFilter | undefined, Map<string, number>>(
-    [undefined, ...readers.keys()].map((s) => [s, new Map()]),
+  const found = new Map<StatFilter | undefined, number[]>(
+    [undefined, ...readers.keys()].map((s) => [s, []]),
   );
   const above = new Map<StatFilter, number>();
-  let open = [...readers.keys()];
-  for (let round = 0; round < MAX_ROUNDS && open.length >= 2; round++) {
-    if (report.cancelled()) return [];
+  let total: number | undefined;
+  if (open.length >= 2) {
     const { search, prices } = await cheapest(
       request(open),
       filters,
       report,
       ROUND_FETCH,
     );
-    const seen = new Map<StatFilter | undefined, number>();
     for (const { listing, price } of prices) {
       const values = listingMods(listing.item);
       const missing = open.filter(
-        (s) => !meets(s, readers.get(s)!(values, listing.item)),
+        (s) => !meets(s, readers.get(s)!.read(values, listing.item)),
       );
-      if (missing.length > 1) continue;
-      found.get(missing[0])!.set(listing.id, price);
-      seen.set(missing[0], (seen.get(missing[0]) ?? 0) + 1);
+      if (missing.length <= 1) found.get(missing[0])!.push(price);
     }
-    const ceiling = Math.max(0, ...prices.map((p) => p.price));
     const sawAll = prices.length >= search.total;
-    const starving = open.filter((s) => !seen.get(s));
-    for (const s of starving) {
-      if (!sawAll) above.set(s, Math.max(above.get(s) ?? 0, ceiling));
+    if (sawAll)
+      poolListings(
+        key,
+        search.id,
+        prices.map((p) => p.listing),
+      );
+    const ceiling = Math.max(0, ...prices.map((p) => p.price));
+    for (const s of open) {
+      if (!found.get(s)!.length && !sawAll && prices.length) {
+        above.set(s, ceiling);
+      }
     }
-    const crowder = open.reduce((a, b) =>
-      (seen.get(b) ?? 0) > (seen.get(a) ?? 0) ? b : a,
-    );
-    if (
-      sawAll ||
-      !starving.length ||
-      (seen.get(crowder) ?? 0) <= (seen.get(undefined) ?? 0)
-    ) {
-      break;
+  }
+  if (!found.get(undefined)!.length && !report.cancelled()) {
+    report.status("Searching listings with every mod…");
+    const exact = await cheapest(request([]), filters, report, EXACT_FETCH);
+    total = exact.search.total;
+    found.get(undefined)!.push(...exact.prices.map((p) => p.price));
+    if (exact.prices.length >= exact.search.total) {
+      poolListings(
+        key,
+        exact.search.id,
+        exact.prices.map((p) => p.listing),
+      );
     }
-    open = open.filter((s) => s !== crowder);
-    report.status(`Requiring ${modLabel(crowder)}, searching again…`);
   }
 
-  const groups: ComparableGroup[] = [...found].map(([dropped, byId]) => {
-    const prices = [...byId.values()];
+  const base = floorOf(found.get(undefined)!);
+  return [...found].map(([dropped, prices]) => {
+    const observed = floorOf(prices);
+    const beta = dropped && modelBeta(dropped);
+    const model = base && beta != null ? base * Math.exp(-beta) : undefined;
+    const floor =
+      model == null || observed == null
+        ? (observed ?? model)
+        : Math.exp(
+            (prices.length * Math.log(observed) + PRIOR * Math.log(model)) /
+              (prices.length + PRIOR),
+          );
     return {
       dropped,
       seen: prices.length,
-      floor: floorOf(prices),
-      above: prices.length || !dropped ? undefined : above.get(dropped),
+      floor,
+      estimated: observed == null && model != null,
+      above: floor == null && dropped ? above.get(dropped) : undefined,
+      total: dropped ? undefined : total,
     };
   });
+}
 
-  const all = groups[0];
-  if (!all.seen && !report.cancelled()) {
-    report.status("Searching listings with every mod…");
-    const exact = await cheapest(request([]), filters, report, EXACT_FETCH);
-    all.total = exact.search.total;
-    all.seen = exact.prices.length;
-    all.floor = floorOf(exact.prices.map((p) => p.price));
-  }
-  return groups;
+function strongest(readers: Map<StatFilter, unknown>) {
+  return [...readers.keys()]
+    .filter((s) => s.priceImpact?.strong)
+    .sort((a, b) => b.priceImpact!.effect - a.priceImpact!.effect)[0];
+}
+
+function modelBeta(s: StatFilter) {
+  return s.priceImpact?.strong && s.priceImpact.effect > 0
+    ? Math.log1p(s.priceImpact.effect)
+    : undefined;
 }
 
 type TradeRequest = ReturnType<typeof createTradeRequest>;
@@ -279,9 +316,27 @@ export function summarizeListing(results: PricingResult[], mods: StatFilter[]) {
   ) {
     return undefined;
   }
-  const exact = priced
-    .filter((r) => r.nearMatch!.exact)
-    .map((r) => r.priceDivines!);
+  const candidates = new Map<string, { value: number; exact: boolean }>();
+  for (const r of priced) {
+    const beta = r.nearMatch!.missing && modelBeta(r.nearMatch!.missing);
+    const value = r.nearMatch!.exact
+      ? r.priceDivines!
+      : beta != null && r.nearMatch!.shortfall != null
+        ? r.priceDivines! * Math.exp(beta * r.nearMatch!.shortfall)
+        : undefined;
+    const seen = candidates.get(r.accountName);
+    if (value != null && (!seen || value < seen.value)) {
+      candidates.set(r.accountName, { value, exact: r.nearMatch!.exact });
+    }
+  }
+  const ranked = [...candidates.values()].sort((a, b) => a.value - b.value);
+  const listAt = ranked.length
+    ? ranked[
+        ranked.length >= LIST_QUANTILE_FROM
+          ? Math.floor(ranked.length * 0.25)
+          : Math.min(1, ranked.length - 1)
+      ].value
+    : undefined;
   const groups = mods
     .map((mod) => {
       const prices = priced
@@ -294,8 +349,9 @@ export function summarizeListing(results: PricingResult[], mods: StatFilter[]) {
     .filter((g) => g.count >= MIN_FOR_BOUND)
     .map((g) => g.floor!);
   return {
-    listAt: floorOf(exact),
-    exactCount: exact.length,
+    listAt,
+    exactCount: ranked.filter((c) => c.exact).length,
+    adjustedCount: ranked.filter((c) => !c.exact).length,
     lower: bounds.length ? Math.max(...bounds) : undefined,
     groups,
   };

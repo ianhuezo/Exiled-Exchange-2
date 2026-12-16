@@ -81,7 +81,10 @@ export default defineComponent({
             headline: "List at",
             price: autoCurrency(s.listAt),
             basis:
-              `middle of the ${Math.min(3, s.exactCount)} cheapest exact matches, ${s.exactCount} in view` +
+              `${s.adjustedCount + s.exactCount >= 8 ? "cheapest quarter" : s.adjustedCount + s.exactCount >= 2 ? "2nd cheapest" : "cheapest"} of ${s.exactCount} exact` +
+              (s.adjustedCount
+                ? ` and ${s.adjustedCount} near-matches adjusted by the session model`
+                : "") +
               (s.lower != null && s.lower > s.listAt
                 ? "; items missing a mod list higher, check before undercutting"
                 : ""),
