@@ -15,7 +15,12 @@ import { RATE_LIMIT_RULES } from "./common";
 import { RateLimiter } from "./RateLimiter";
 
 const SAMPLE_SIZE = { full: 100, reduced: 40 };
-const USER_SHARE = 0.8;
+const USER_SAFETY = 0.95;
+const COLD_START_SHARE = 0.8;
+const USER_WATCH_MS = 30 * 60 * 1000;
+const OWN_HISTORY_MS = 6 * 60 * 60 * 1000;
+const SAMPLE_FRESH_MS = 60 * 60 * 1000;
+const SAMPLE_STALE_MS = 6 * 60 * 60 * 1000;
 const SEARCH_RESERVE = 1;
 const FETCH_RESERVE = 2;
 const MIN_SAMPLES = 15;
@@ -56,42 +61,7 @@ export async function findPriceDrivers(
   const features = stats.map(toFeature).filter((f) => f != null);
   if (!features.length) return [];
 
-  const ids = [
-    ...new Set(
-      features
-        .map((f) => f.filter.tradeId[0])
-        .filter((id) => !(id in PROPERTY_KEYS)),
-    ),
-  ];
-  const body = createTradeRequest(
-    filters,
-    stats.map((s) => ({ ...s, disabled: true })),
-    item,
-  );
-  body.query.stats = ids.length
-    ? [
-        {
-          type: "count",
-          value: { min: Math.min(2, ids.length) },
-          filters: ids.map((id) => ({ id })),
-        },
-      ]
-    : [];
-  body.sort = { indexed: "desc" };
-
-  const size = sampleSize();
-  if (!size || !leavesRoom(1 + SEARCH_RESERVE, RATE_LIMIT_RULES.SEARCH)) {
-    return [];
-  }
-
-  const search = await requestTradeResultList(body, filters.trade.league);
-  const sampleIds = search.result.slice(0, size);
-  const listings: FetchResult[] = [];
-  for (let i = 0; i < sampleIds.length; i += 10) {
-    listings.push(
-      ...(await requestFetchResults(search.id, sampleIds.slice(i, i + 10))),
-    );
-  }
+  const listings = await classSample(item, filters, stats);
 
   const X: number[][] = [];
   const y: number[] = [];
@@ -122,24 +92,137 @@ export async function findPriceDrivers(
   return ranked.map((d) => ({ ...d, enable: picked.includes(d) }));
 }
 
-function sampleSize() {
-  const fetch = RATE_LIMIT_RULES.FETCH;
-  if (leavesRoom(SAMPLE_SIZE.full / 10 + FETCH_RESERVE, fetch)) {
-    return SAMPLE_SIZE.full;
+const samples = new Map<
+  string,
+  { at: number; listings: Promise<FetchResult[]> }
+>();
+
+function classSample(
+  item: ParsedItem,
+  filters: ItemFilters,
+  stats: StatFilter[],
+): Promise<FetchResult[]> {
+  const body = createTradeRequest(
+    filters,
+    stats.map((s) => ({ ...s, disabled: true })),
+    item,
+  );
+  const { type_filters: typeFilters, trade_filters: tradeFilters } =
+    body.query.filters;
+  if (!typeFilters?.filters.category?.option) return Promise.resolve([]);
+  delete body.query.name;
+  delete body.query.type;
+  body.query.stats = [];
+  body.query.filters = {
+    type_filters: typeFilters,
+    misc_filters: body.query.filters.misc_filters,
+    trade_filters: tradeFilters && {
+      filters: { collapse: tradeFilters.filters.collapse },
+    },
+  };
+  body.sort = { indexed: "desc" };
+
+  const key = JSON.stringify([filters.trade.league, body]);
+  const cached = samples.get(key);
+  const age = cached ? Date.now() - cached.at : Infinity;
+  if (cached && age < SAMPLE_FRESH_MS) return cached.listings;
+
+  const size = sampleSize();
+  if (
+    !size ||
+    !fits(RATE_LIMIT_RULES.SEARCH, spent.search, 1, SEARCH_RESERVE)
+  ) {
+    return cached && age < SAMPLE_STALE_MS
+      ? cached.listings
+      : Promise.resolve([]);
   }
-  if (leavesRoom(SAMPLE_SIZE.reduced / 10 + FETCH_RESERVE, fetch)) {
-    return SAMPLE_SIZE.reduced;
+
+  const now = Date.now();
+  spent.search = [...spent.search.filter((t) => t > now - OWN_HISTORY_MS), now];
+  spent.fetch = [
+    ...spent.fetch.filter((t) => t > now - OWN_HISTORY_MS),
+    ...Array<number>(size / 10).fill(now),
+  ];
+  const listings = (async () => {
+    const search = await requestTradeResultList(body, filters.trade.league);
+    const ids = search.result.slice(0, size);
+    const fetched: FetchResult[] = [];
+    for (let i = 0; i < ids.length; i += 10) {
+      fetched.push(
+        ...(await requestFetchResults(search.id, ids.slice(i, i + 10))),
+      );
+    }
+    return fetched;
+  })();
+  samples.set(key, { at: Date.now(), listings });
+  listings.catch(() => {
+    if (samples.get(key)?.listings !== listings) return;
+    if (cached) samples.set(key, cached);
+    else samples.delete(key);
+  });
+  return listings;
+}
+
+const spent = { search: [] as number[], fetch: [] as number[] };
+
+function sampleSize() {
+  for (const size of [SAMPLE_SIZE.full, SAMPLE_SIZE.reduced]) {
+    if (fits(RATE_LIMIT_RULES.FETCH, spent.fetch, size / 10, FETCH_RESERVE)) {
+      return size;
+    }
   }
   return 0;
 }
 
-function leavesRoom(count: number, limiters: Set<RateLimiter>) {
+function fits(
+  limiters: Set<RateLimiter>,
+  ours: number[],
+  cost: number,
+  reserve: number,
+) {
   const long = [...limiters].filter((rl) => rl.window >= 60);
-  return (
-    !long.length ||
-    (RateLimiter.estimateTime(count, limiters) === 0 &&
-      long.every((rl) => rl.available - count >= rl.max * USER_SHARE))
-  );
+  if (!long.length) return true;
+  if (RateLimiter.estimateTime(cost + reserve, limiters) > 0) return false;
+
+  const now = Date.now();
+  const longest = long.reduce((a, b) => (a.window > b.window ? a : b));
+  const all = longest.stack.map((h) => h.borrowedAt).sort((a, b) => a - b);
+  const users = (from: number, to: number) =>
+    countIn(all, from, to) - countIn(ours, from, to);
+  const coldStart = !all.length || now - all[0] < USER_WATCH_MS;
+
+  return long.every((rl) => {
+    const window = rl.window * 1000;
+    let need = users(now - window, now);
+    if (window <= USER_WATCH_MS) {
+      for (const t of all) {
+        if (t > now - USER_WATCH_MS)
+          need = Math.max(need, users(t - window, t));
+      }
+    } else {
+      const rate = users(now - USER_WATCH_MS, now) / USER_WATCH_MS;
+      need = Math.max(need, rate * window);
+    }
+    if (coldStart) need = Math.max(need, rl.max * COLD_START_SHARE);
+    return (
+      need + countIn(ours, now - window, now) + cost <= rl.max * USER_SAFETY
+    );
+  });
+}
+
+function countIn(sorted: number[], from: number, to: number) {
+  return lowerBound(sorted, to + 1) - lowerBound(sorted, from + 1);
+}
+
+function lowerBound(sorted: number[], value: number) {
+  let lo = 0;
+  let hi = sorted.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (sorted[mid] < value) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
 }
 
 function toFeature(filter: StatFilter): Feature | undefined {
