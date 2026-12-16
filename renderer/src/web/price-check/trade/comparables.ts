@@ -18,6 +18,7 @@ import {
 } from "./price-drivers";
 
 const ROUND_FETCH = 20;
+const MAX_ROUNDS = 3;
 const PRIOR = 2;
 const LIST_QUANTILE_FROM = 8;
 const EXACT_FETCH = 10;
@@ -131,7 +132,7 @@ export async function analyzeComparables(
 ): Promise<ComparableGroup[]> {
   const readers = statReaders(comparableMods(stats));
   const top = strongest(readers);
-  const open = [...readers.keys()].filter((s) => readers.size < 3 || s !== top);
+  let open = [...readers.keys()].filter((s) => readers.size < 3 || s !== top);
   const request = (counted: StatFilter[]) => {
     const body = createTradeRequest(
       filters,
@@ -143,44 +144,61 @@ export async function analyzeComparables(
   };
   const key = classKey(item, filters);
 
-  const found = new Map<StatFilter | undefined, number[]>(
-    [undefined, ...readers.keys()].map((s) => [s, []]),
+  const found = new Map<StatFilter | undefined, Map<string, number>>(
+    [undefined, ...readers.keys()].map((s) => [s, new Map()]),
   );
   const above = new Map<StatFilter, number>();
   let total: number | undefined;
-  if (open.length >= 2) {
+  for (let round = 0; round < MAX_ROUNDS && open.length >= 2; round++) {
     const { search, prices } = await cheapest(
       request(open),
       filters,
       report,
       ROUND_FETCH,
     );
+    const seen = new Map<StatFilter | undefined, number>();
     for (const { listing, price } of prices) {
       const values = listingMods(listing.item);
       const missing = open.filter(
         (s) => !meets(s, readers.get(s)!.read(values, listing.item)),
       );
-      if (missing.length <= 1) found.get(missing[0])!.push(price);
+      if (missing.length > 1) continue;
+      found.get(missing[0])!.set(listing.id, price);
+      seen.set(missing[0], (seen.get(missing[0]) ?? 0) + 1);
     }
     const sawAll = prices.length >= search.total;
-    if (sawAll)
+    if (sawAll) {
       poolListings(
         key,
         search.id,
         prices.map((p) => p.listing),
       );
-    const ceiling = Math.max(0, ...prices.map((p) => p.price));
-    for (const s of open) {
-      if (!found.get(s)!.length && !sawAll && prices.length) {
-        above.set(s, ceiling);
-      }
     }
+    const ceiling = Math.max(0, ...prices.map((p) => p.price));
+    const unresolved = open.filter((s) => !seen.get(s));
+    for (const s of unresolved) {
+      if (!sawAll && prices.length) above.set(s, ceiling);
+    }
+    const crowder = open.reduce((a, b) =>
+      (seen.get(b) ?? 0) > (seen.get(a) ?? 0) ? b : a,
+    );
+    if (
+      sawAll ||
+      !unresolved.some((s) => modelBeta(s) == null) ||
+      (seen.get(crowder) ?? 0) <= (seen.get(undefined) ?? 0)
+    ) {
+      break;
+    }
+    open = open.filter((s) => s !== crowder);
+    report.status(`Requiring ${modLabel(crowder)}, searching again…`);
   }
-  if (!found.get(undefined)!.length && !report.cancelled()) {
+  if (!found.get(undefined)!.size && !report.cancelled()) {
     report.status("Searching listings with every mod…");
     const exact = await cheapest(request([]), filters, report, EXACT_FETCH);
     total = exact.search.total;
-    found.get(undefined)!.push(...exact.prices.map((p) => p.price));
+    for (const { listing, price } of exact.prices) {
+      found.get(undefined)!.set(listing.id, price);
+    }
     if (exact.prices.length >= exact.search.total) {
       poolListings(
         key,
@@ -190,8 +208,9 @@ export async function analyzeComparables(
     }
   }
 
-  const base = floorOf(found.get(undefined)!);
-  return [...found].map(([dropped, prices]) => {
+  const base = floorOf([...found.get(undefined)!.values()]);
+  return [...found].map(([dropped, byId]) => {
+    const prices = [...byId.values()];
     const observed = floorOf(prices);
     const beta = dropped && modelBeta(dropped);
     const model = base && beta != null ? base * Math.exp(-beta) : undefined;

@@ -18,6 +18,8 @@ const SAMPLE_SIZE = { full: 100, reduced: 40 };
 const USER_SAFETY = 0.95;
 const COLD_START_SHARE = 0.8;
 const USER_WATCH_MS = 30 * 60 * 1000;
+const IMPORTED_BATCH = 3;
+const IMPORT_SPREAD_MS = 50;
 const OWN_HISTORY_MS = 6 * 60 * 60 * 1000;
 const SAMPLE_FRESH_MS = 60 * 60 * 1000;
 const SAMPLE_STALE_MS = 6 * 60 * 60 * 1000;
@@ -295,21 +297,28 @@ function fits(
   const now = Date.now();
   const longest = long.reduce((a, b) => (a.window > b.window ? a : b));
   const all = longest.stack.map((h) => h.borrowedAt).sort((a, b) => a - b);
-  const users = (from: number, to: number) =>
-    countIn(all, from, to) - countIn(ours, from, to);
+  const batch = all.filter((t) => t - all[0] <= IMPORT_SPREAD_MS).length;
+  const live =
+    batch >= IMPORTED_BATCH
+      ? all.filter((t) => t - all[0] > IMPORT_SPREAD_MS)
+      : all;
+  const users = (times: number[], from: number, to: number) =>
+    countIn(times, from, to) - countIn(ours, from, to);
   const coldStart = !all.length || now - all[0] < USER_WATCH_MS;
 
   return long.every((rl) => {
     const window = rl.window * 1000;
-    let need = users(now - window, now);
+    let need: number;
     if (window <= USER_WATCH_MS) {
-      for (const t of all) {
-        if (t > now - USER_WATCH_MS)
-          need = Math.max(need, users(t - window, t));
+      need = users(live, now - window, now);
+      for (const t of live) {
+        if (t > now - USER_WATCH_MS) {
+          need = Math.max(need, users(live, t - window, t));
+        }
       }
     } else {
-      const rate = users(now - USER_WATCH_MS, now) / USER_WATCH_MS;
-      need = Math.max(need, rate * window);
+      const rate = users(live, now - USER_WATCH_MS, now) / USER_WATCH_MS;
+      need = Math.max(users(all, now - window, now), rate * window);
     }
     if (coldStart) need = Math.max(need, rl.max * COLD_START_SHARE);
     return (
