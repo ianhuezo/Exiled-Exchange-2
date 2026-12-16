@@ -13,6 +13,12 @@
       @preset="selectPreset"
       @submit="doSearch = true"
     />
+    <analyze-panel
+      v-if="doAnalyze"
+      :item="item"
+      :filters="itemFilters"
+      :stats="itemStats"
+    />
     <trade-listing
       v-if="tradeAPI === 'trade' && doSearch"
       ref="tradeService"
@@ -33,6 +39,9 @@
         </button>
       </div>
       <div class="flex flex-row gap-1">
+        <button v-if="canAnalyze" class="btn" @click="doAnalyze = true">
+          Analyze
+        </button>
         <trade-links v-if="tradeAPI === 'trade'" :get-link="makeTradeLink" />
       </div>
     </div>
@@ -81,6 +90,7 @@ import FiltersBlock from "./filters/FiltersBlock.vue";
 import { createPresets } from "./filters/create-presets";
 import PricePrediction from "./price-prediction/PricePrediction.vue";
 import StackValue from "./stack-value/StackValue.vue";
+import AnalyzePanel from "./trade/AnalyzePanel.vue";
 import FilterName from "./filters/FilterName.vue";
 import Tip from "../help/Tip.vue";
 import {
@@ -109,6 +119,7 @@ export default defineComponent({
     FiltersBlock,
     FilterName,
     StackValue,
+    AnalyzePanel,
     Tip,
   },
   props: {
@@ -139,6 +150,7 @@ export default defineComponent({
         )!.stats,
     );
     const doSearch = ref(false);
+    const doAnalyze = ref(false);
     const tradeAPI = ref<"trade" | "bulk">("bulk");
 
     // TradeListing.vue OR TradeBulk.vue
@@ -172,6 +184,7 @@ export default defineComponent({
       () => props.item,
       (item, prevItem) => {
         performance.mark("checked-item-item-changed");
+        doAnalyze.value = false;
         const prevCurrency =
           presets.value != null ? itemFilters.value.trade.currency : null;
 
@@ -358,6 +371,14 @@ export default defineComponent({
       itemFilters,
       itemStats,
       doSearch,
+      doAnalyze,
+      canAnalyze: computed(
+        () =>
+          !doAnalyze.value &&
+          tradeAPI.value === "trade" &&
+          (props.item.rarity === ItemRarity.Rare ||
+            props.item.rarity === ItemRarity.Magic),
+      ),
       tradeAPI,
       tradeService,
       filtersComponent,

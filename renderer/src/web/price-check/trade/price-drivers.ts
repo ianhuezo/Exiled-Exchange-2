@@ -225,7 +225,7 @@ function lowerBound(sorted: number[], value: number) {
   return lo;
 }
 
-function toFeature(filter: StatFilter): Feature | undefined {
+export function toFeature(filter: StatFilter): Feature | undefined {
   const own = filter.roll?.value ?? 1;
   if (filter.hidden || filter.option || !own) return;
 
@@ -268,7 +268,7 @@ function firstValue(mods: Map<string, number>, ids: string[]) {
   return 0;
 }
 
-function listingMods(listing: Listing) {
+export function listingMods(listing: Listing) {
   const mods = new Map<string, number>();
   const groups = [
     listing.implicitMods,
@@ -298,7 +298,7 @@ function listingMods(listing: Listing) {
   return mods;
 }
 
-function priceInDivines(currency: string, amount: number) {
+export function priceInDivines(currency: string, amount: number) {
   const rate =
     usePoeninja().findPriceByQuery(getCurrencyDetailsId(currency))
       ?.primaryValue ?? (currency === "divine" ? 1 : undefined);
