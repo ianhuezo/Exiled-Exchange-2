@@ -171,12 +171,12 @@ export default defineComponent({
         },
       );
       if (props.item !== item || doSearch.value) return;
-      const toggle =
-        drivers.some((d) => d.enable) &&
+      const untouched =
+        itemStats.value === stats &&
         stats.map((s) => s.disabled).join() === before;
       for (const { filter, effect, strong, enable } of drivers) {
         filter.priceImpact = { effect, strong };
-        if (toggle) filter.disabled = !enable;
+        if (untouched && enable) filter.disabled = false;
       }
     }
 

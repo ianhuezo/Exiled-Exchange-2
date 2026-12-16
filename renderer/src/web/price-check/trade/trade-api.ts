@@ -74,6 +74,7 @@ export function useTradeApi() {
       nearMods.value = widen?.mods ?? [];
       nearRequired.value = widen?.required;
       const request = createTradeRequest(filters, stats, item);
+      const plainRequest = widen && createTradeRequest(filters, stats, item);
       widen?.transform(request);
       const fetchOpts = {
         accountName: AppConfig().accountName,
@@ -143,12 +144,13 @@ export function useTradeApi() {
 
       const exact = _fetchResults.filter((r) => r.nearMatch?.exact).length;
       if (
-        widen &&
+        plainRequest &&
+        _searchId === searchId &&
         exact < NEAR_MIN_EXACT &&
         fetched < _searchResult.result.length
       ) {
         const plain = await requestTradeResultList(
-          createTradeRequest(filters, stats, item),
+          plainRequest,
           filters.trade.league,
         );
         if (_searchId !== searchId) return;
@@ -169,6 +171,10 @@ export function useTradeApi() {
     error,
     searchResult,
     groupedResults,
+    results: fetchResults,
+    cancel: () => {
+      searchId += 1;
+    },
     nearMods,
     nearRequired,
     priced,

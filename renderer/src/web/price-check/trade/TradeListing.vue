@@ -206,6 +206,8 @@ export default defineComponent({
       nearMods,
       nearRequired,
       priced,
+      results,
+      cancel,
       search,
     } = useTradeApi();
 
@@ -240,6 +242,7 @@ export default defineComponent({
     });
 
     onUnmounted(() => {
+      cancel();
       window.removeEventListener("keydown", handleKeyDown);
       window.removeEventListener("keyup", handleKeyUp);
     });
@@ -250,7 +253,7 @@ export default defineComponent({
       nearMods,
       nearRequired,
       priced,
-      rawResults: groupedResults,
+      rawResults: results,
       groupedResults: computed(() => {
         if (!slowdown.isReady.value) {
           return Array<undefined>(SHOW_RESULTS);

@@ -1,4 +1,4 @@
-import { ParsedItem } from "@/parser";
+import { ItemRarity, ParsedItem } from "@/parser";
 import { resolveFirstStatRef } from "@/assets/data";
 import { usePoeninja } from "@/web/background/Prices";
 import { FilterTag, ItemFilters, StatFilter } from "../filters/interfaces";
@@ -28,6 +28,9 @@ const MAX_DRIVERS = 4;
 const MIN_LOG_EFFECT = Math.log(1.15);
 const RIDGE = 0.05;
 const TAU = 0.25;
+const FLOOR_TAU = 0.5;
+const FLOOR_SHARE = 0.2;
+const SUMMED_DOMAINS = /^(explicit|implicit|enchant|rune|mutated)\./;
 
 const PROPERTY_KEYS: Record<string, keyof FetchResultExtended> = {
   "item.armour": "ar",
@@ -79,7 +82,13 @@ export async function findPriceDrivers(
   }
   if (y.length < MIN_SAMPLES) return [];
 
-  const fit = quantileRidge(X, y);
+  const floor = Math.min(...y);
+  const onFloor = y.filter((v) => v < floor + Math.log(1.05)).length;
+  const fit = quantileRidge(
+    X,
+    y,
+    onFloor > y.length * FLOOR_SHARE ? FLOOR_TAU : TAU,
+  );
   const se = standardErrors(X, y, fit);
   const ranked = features
     .map((f, j) => ({
@@ -109,12 +118,18 @@ function classSample(
   );
   const { type_filters: typeFilters, trade_filters: tradeFilters } =
     body.query.filters;
-  if (!typeFilters?.filters.category?.option) return Promise.resolve([]);
+  const category = typeFilters?.filters.category?.option;
+  if (!category && !body.query.type) return Promise.resolve([]);
   delete body.query.name;
-  delete body.query.type;
+  if (category) delete body.query.type;
   body.query.stats = [];
   body.query.filters = {
-    type_filters: typeFilters,
+    type_filters: {
+      filters: {
+        ...typeFilters?.filters,
+        rarity: { option: item.rarity === ItemRarity.Magic ? "magic" : "rare" },
+      },
+    },
     misc_filters: body.query.filters.misc_filters,
     trade_filters: tradeFilters && {
       filters: { collapse: tradeFilters.filters.collapse },
@@ -137,23 +152,27 @@ function classSample(
       : Promise.resolve([]);
   }
 
-  const now = Date.now();
-  spent.search = [...spent.search.filter((t) => t > now - OWN_HISTORY_MS), now];
-  spent.fetch = [
-    ...spent.fetch.filter((t) => t > now - OWN_HISTORY_MS),
-    ...Array<number>(size / 10).fill(now),
-  ];
   const listings = (async () => {
     const search = await requestTradeResultList(body, filters.trade.league);
+    recordSpend(1, 0);
     const ids = search.result.slice(0, size);
     const fetched: FetchResult[] = [];
     for (let i = 0; i < ids.length; i += 10) {
+      while (
+        RateLimiter.estimateTime(1 + 2 * FETCH_RESERVE, RATE_LIMIT_RULES.FETCH)
+      ) {
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+      }
       fetched.push(
         ...(await requestFetchResults(search.id, ids.slice(i, i + 10))),
       );
+      recordSpend(0, 1);
     }
     return fetched;
   })();
+  for (const [k, v] of samples) {
+    if (Date.now() - v.at > SAMPLE_STALE_MS) samples.delete(k);
+  }
   samples.set(key, { at: Date.now(), listings });
   listings.catch(() => {
     if (samples.get(key)?.listings !== listings) return;
@@ -164,6 +183,17 @@ function classSample(
 }
 
 const spent = { search: [] as number[], fetch: [] as number[] };
+
+function recordSpend(searches: number, fetches: number) {
+  const now = Date.now();
+  const recent = (times: number[]) =>
+    times.filter((t) => t > now - OWN_HISTORY_MS);
+  spent.search = [
+    ...recent(spent.search),
+    ...Array<number>(searches).fill(now),
+  ];
+  spent.fetch = [...recent(spent.fetch), ...Array<number>(fetches).fill(now)];
+}
 
 export function spareBudget(searches: number, fetches: number) {
   return (
@@ -188,7 +218,7 @@ function fits(
   reserve: number,
 ) {
   const long = [...limiters].filter((rl) => rl.window >= 60);
-  if (!long.length) return true;
+  if (!long.length) return false;
   if (RateLimiter.estimateTime(cost + reserve, limiters) > 0) return false;
 
   const now = Date.now();
@@ -247,19 +277,25 @@ export function toFeature(filter: StatFilter): Feature | undefined {
 
   if (filter.tag === FilterTag.Pseudo) {
     const parts = pseudoComponents(filter.statRef)?.map((part) => ({
-      ids: Object.values(resolveFirstStatRef(part.ref)?.trade.ids ?? {}).flat(),
+      ids: Object.values(resolveFirstStatRef(part.ref)?.trade.ids ?? {})
+        .flat()
+        .filter((id) => SUMMED_DOMAINS.test(id)),
       multiplier: part.multiplier ?? 1,
+      required: part.required,
     }));
     if (!parts) return;
     return {
       filter,
       own,
-      read: (mods) =>
-        parts.reduce(
-          (sum, { ids, multiplier }) =>
-            sum + multiplier * firstValue(mods, ids),
-          0,
-        ),
+      read: (mods) => {
+        let sum = 0;
+        for (const { ids, multiplier, required } of parts) {
+          const value = ids.reduce((v, id) => v + (mods.get(id) ?? 0), 0);
+          if (required && !value) return 0;
+          sum += multiplier * value;
+        }
+        return sum;
+      },
     };
   }
 
@@ -277,30 +313,40 @@ function firstValue(mods: Map<string, number>, ids: string[]) {
 
 export function listingMods(listing: Listing) {
   const mods = new Map<string, number>();
-  const groups = [
-    listing.implicitMods,
-    listing.explicitMods,
-    listing.fracturedMods,
-    listing.desecratedMods,
-    listing.craftedMods,
-    listing.mutatedMods,
-    listing.enchantMods,
-    listing.runeMods,
-  ];
-  for (const mod of groups.flat()) {
-    if (mod == null || typeof mod === "string") continue;
-    const nums = mod.description
+  const add = (id: string, text: string) => {
+    const nums = text
       .replace(/\[(?:[^|\]]*\|)?([^\]]*)\]/g, "$1")
       .match(/-?\d+(?:\.\d+)?/g)
       ?.map(Number) ?? [1];
     const value = nums.reduce((a, b) => a + b) / nums.length;
-    const id = mod.hash.replace(/^stat\./, "");
     for (const key of new Set([
       id,
       id.replace(/^(fractured|desecrated|crafted)\./, "explicit."),
     ])) {
       mods.set(key, (mods.get(key) ?? 0) + value);
     }
+  };
+  const groups = {
+    implicit: listing.implicitMods,
+    explicit: listing.explicitMods,
+    fractured: listing.fracturedMods,
+    desecrated: listing.desecratedMods,
+    crafted: listing.craftedMods,
+    mutated: listing.mutatedMods,
+    enchant: listing.enchantMods,
+    rune: listing.runeMods,
+  };
+  for (const [domain, group] of Object.entries(groups)) {
+    const hashes = listing.extended?.hashes?.[domain] ?? [];
+    (group ?? []).forEach((mod, index) => {
+      if (typeof mod !== "string") {
+        add(mod.hash.replace(/^stat\./, ""), mod.description);
+        return;
+      }
+      hashes.forEach(([id, lines], position) => {
+        if (lines ? lines.includes(index) : position === index) add(id, mod);
+      });
+    });
   }
   return mods;
 }
@@ -318,7 +364,7 @@ interface Fit {
   A: number[][];
 }
 
-function quantileRidge(X: number[][], y: number[]) {
+function quantileRidge(X: number[][], y: number[], tau: number) {
   let fit = ridge(
     X,
     y,
@@ -326,7 +372,7 @@ function quantileRidge(X: number[][], y: number[]) {
   );
   for (let it = 0; it < 100; it++) {
     const w = residuals(fit, X, y).map(
-      (r) => (r >= 0 ? TAU : 1 - TAU) / Math.max(Math.abs(r), 0.05),
+      (r) => (r >= 0 ? tau : 1 - tau) / Math.max(Math.abs(r), 0.05),
     );
     fit = ridge(X, y, w);
   }

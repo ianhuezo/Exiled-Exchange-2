@@ -30,7 +30,10 @@ interface Report {
 }
 
 export function modLabel(s: StatFilter) {
-  return s.roll ? s.text.replace("#", String(s.roll.value)) : s.text;
+  if (!s.roll) return s.text;
+  return s.text.split("#").length > 2
+    ? `${s.text} (${s.roll.value})`
+    : s.text.replace("#", String(s.roll.value));
 }
 
 export function comparableMods(stats: StatFilter[]) {
@@ -114,7 +117,7 @@ export async function analyzeComparables(
   const request = (open: StatFilter[]) => {
     const body = createTradeRequest(
       filters,
-      stats.map((s) => (mods.includes(s) ? { ...s, disabled: false } : s)),
+      stats.map((s) => (readers.has(s) ? { ...s, disabled: false } : s)),
       item,
     );
     allButOne(body, open);
@@ -194,6 +197,7 @@ async function cheapest(
   count: number,
 ) {
   await waitForRoom(report);
+  if (report.cancelled()) throw new Error("Analysis cancelled");
   const search = await requestTradeResultList(body, filters.trade.league);
   const ids = search.result.slice(0, count);
   const listings: FetchResult[] = [];
@@ -201,6 +205,7 @@ async function cheapest(
     if (report.cancelled()) break;
     report.status(`Fetching cheapest ${i + 10}…`);
     await waitForRoom(report);
+    if (report.cancelled()) break;
     listings.push(
       ...(await requestFetchResults(search.id, ids.slice(i, i + 10))),
     );
@@ -259,8 +264,21 @@ function reserve(limiters: Set<RateLimiter>, count: number) {
 const MIN_FOR_BOUND = 2;
 
 export function summarizeListing(results: PricingResult[], mods: StatFilter[]) {
-  const priced = results.filter((r) => r.nearMatch && r.priceDivines);
-  if (!priced.length) return undefined;
+  const annotated = results.filter((r) => r.nearMatch);
+  const cheapest = new Map<string, PricingResult>();
+  for (const r of annotated) {
+    if (!r.priceDivines) continue;
+    const key = `${r.accountName}|${r.nearMatch!.exact ? "" : r.nearMatch!.missing?.statRef}`;
+    const seen = cheapest.get(key);
+    if (!seen || r.priceDivines < seen.priceDivines!) cheapest.set(key, r);
+  }
+  const priced = [...cheapest.values()];
+  if (
+    !priced.length ||
+    priced.length * 2 < new Set(annotated.map((r) => r.accountName)).size
+  ) {
+    return undefined;
+  }
   const exact = priced
     .filter((r) => r.nearMatch!.exact)
     .map((r) => r.priceDivines!);
