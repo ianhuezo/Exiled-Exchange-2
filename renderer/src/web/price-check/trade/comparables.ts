@@ -60,17 +60,39 @@ export function comparableMods(stats: StatFilter[]) {
     .map(({ s }) => s);
 }
 
-export function nearMatch(item: ParsedItem, stats: StatFilter[]) {
+export function nearMatch(
+  item: ParsedItem,
+  stats: StatFilter[],
+  scope: "all" | "checked",
+) {
   if (item.rarity !== ItemRarity.Rare && item.rarity !== ItemRarity.Magic) {
     return undefined;
   }
-  const readers = statReaders(stats.filter((s) => !s.disabled && !s.option));
+  const everything = statReaders(comparableMods(stats));
+  const checked = [...everything.keys()].filter((s) => !s.disabled);
+  const readers =
+    scope === "all"
+      ? everything
+      : new Map([...everything].filter(([s]) => !s.disabled));
   const top = strongest(readers);
   const mods = [...readers.keys()].filter((s) => readers.size < 3 || s !== top);
+  const build = (filters: ItemFilters, counted: StatFilter[]) => {
+    const body = createTradeRequest(
+      filters,
+      stats.map((s) =>
+        scope === "all" && readers.has(s) ? { ...s, disabled: false } : s,
+      ),
+      item,
+    );
+    allButOne(body, counted);
+    return body;
+  };
   return {
     mods,
     required: mods.includes(top!) ? undefined : top,
-    transform: (body: TradeRequest) => allButOne(body, mods),
+    thin: checked.length < Math.max(2, Math.ceil(everything.size / 2)),
+    request: (filters: ItemFilters) => build(filters, mods),
+    exactRequest: (filters: ItemFilters) => build(filters, []),
     annotate: (raw: FetchResult) => {
       const values = listingMods(raw.item);
       const missing = mods.filter(

@@ -26,6 +26,7 @@ export function useTradeApi() {
   const nearMods = shallowRef<StatFilter[]>([]);
   const nearRequired = shallowRef<StatFilter>();
   const priced = shallowRef(false);
+  const thin = shallowRef(false);
 
   const groupedResults = computed(() => {
     const out: Array<PricingResult & { listedTimes: number }> = [];
@@ -68,15 +69,18 @@ export function useTradeApi() {
       fetchResults.value = _fetchResults;
 
       const _searchId = searchId;
-      const near = nearMatch(item, stats);
+      const wide = nearMatch(item, stats, "all");
       const widen =
-        near && near.mods.length >= 2 && spareBudget(2, 3) ? near : undefined;
+        wide && wide.mods.length >= 2 && spareBudget(2, 3) ? wide : undefined;
+      const near = widen ?? nearMatch(item, stats, "checked");
       priced.value = Boolean(near);
+      thin.value = !widen && Boolean(wide?.thin);
       nearMods.value = widen?.mods ?? [];
       nearRequired.value = widen?.required;
-      const request = createTradeRequest(filters, stats, item);
-      const plainRequest = widen && createTradeRequest(filters, stats, item);
-      widen?.transform(request);
+      const request = widen
+        ? widen.request(filters)
+        : createTradeRequest(filters, stats, item);
+      const plainRequest = widen?.exactRequest(filters);
       const pooled: FetchResult[] = [];
       const fetchOpts = {
         accountName: AppConfig().accountName,
@@ -195,6 +199,7 @@ export function useTradeApi() {
     nearMods,
     nearRequired,
     priced,
+    thin,
     search,
   };
 }

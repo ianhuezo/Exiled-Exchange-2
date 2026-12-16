@@ -1,5 +1,9 @@
 <template>
-  <div v-if="view" class="mb-2 px-2">
+  <div v-if="thin" class="mb-2 px-2 text-gray-400">
+    Too few of this item's mods are checked to price it. Use Analyze, or check
+    more mods.
+  </div>
+  <div v-else-if="view" class="mb-2 px-2">
     <div class="flex items-center gap-x-2">
       <span class="text-gray-400">{{ view.headline }}</span>
       <item-quick-price
@@ -50,6 +54,7 @@ export default defineComponent({
     results: { type: Array as PropType<PricingResult[]>, required: true },
     mods: { type: Array as PropType<StatFilter[]>, required: true },
     top: { type: Object as PropType<StatFilter>, default: undefined },
+    thin: { type: Boolean, default: false },
   },
   setup(props) {
     const { autoCurrency } = usePoeninja();

@@ -16,6 +16,7 @@
       :results="rawResults"
       :mods="nearMods"
       :top="nearRequired"
+      :thin="thin"
     />
 
     <div class="layout-column overflow-y-auto overflow-x-hidden">
@@ -206,6 +207,7 @@ export default defineComponent({
       nearMods,
       nearRequired,
       priced,
+      thin,
       results,
       cancel,
       search,
@@ -253,6 +255,7 @@ export default defineComponent({
       nearMods,
       nearRequired,
       priced,
+      thin,
       rawResults: results,
       groupedResults: computed(() => {
         if (!slowdown.isReady.value) {
