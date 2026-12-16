@@ -568,7 +568,12 @@ export interface PricingResult {
   displayItem?: DisplayItem;
   inDemand?: boolean;
   gone?: boolean;
-  nearMatch?: { exact: boolean; missing?: StatFilter; shortfall?: number };
+  nearMatch?: {
+    self: boolean;
+    exact: boolean;
+    missing?: StatFilter;
+    shortfall?: number;
+  };
   priceDivines?: number;
 }
 

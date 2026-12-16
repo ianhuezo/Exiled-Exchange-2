@@ -23,6 +23,12 @@ const PRIOR = 2;
 const LIST_QUANTILE_FROM = 8;
 const EXACT_FETCH = 10;
 const FLOOR_OF = 3;
+const MAX_SLACK = 3;
+
+export interface ComparableResult {
+  groups: ComparableGroup[];
+  closest?: { have: number; of: number; floor: number; seen: number };
+}
 
 export interface ComparableGroup {
   dropped?: StatFilter;
@@ -101,6 +107,7 @@ export function nearMatch(
       const short = missing[0] && readers.get(missing[0])!;
       return {
         nearMatch: {
+          self: isSelf(item, everything, values, raw.item),
           exact: !missing.length,
           missing: missing[0],
           shortfall:
@@ -119,6 +126,25 @@ export function nearMatch(
   };
 }
 
+function isSelf(
+  item: ParsedItem,
+  readers: Map<StatFilter, { own: number; read: FeatureRead }>,
+  values: Map<string, number>,
+  listing: FetchResult["item"],
+) {
+  return (
+    listing.baseType === item.info.refName &&
+    listing.ilvl === item.itemLevel &&
+    [...readers].every(
+      ([, f]) =>
+        Math.abs(f.read(values, listing) - f.own) <=
+        Math.max(0.5, Math.abs(f.own) * 0.01),
+    )
+  );
+}
+
+type FeatureRead = NonNullable<ReturnType<typeof toFeature>>["read"];
+
 function statReaders(mods: StatFilter[]) {
   return new Map(
     mods
@@ -134,6 +160,10 @@ function statReaders(mods: StatFilter[]) {
 }
 
 function allButOne(body: TradeRequest, mods: StatFilter[]) {
+  allBut(body, mods, 1);
+}
+
+function allBut(body: TradeRequest, mods: StatFilter[], slack: number) {
   if (mods.length < 2) return;
   const ids = new Set(mods.map((s) => s.tradeId[0]));
   const and = body.query.stats[0];
@@ -141,7 +171,7 @@ function allButOne(body: TradeRequest, mods: StatFilter[]) {
   and.filters = and.filters.filter((f) => !counted.includes(f));
   body.query.stats.push({
     type: "count",
-    value: { min: counted.length - 1 },
+    value: { min: Math.max(1, counted.length - slack) },
     filters: counted,
   });
 }
@@ -151,19 +181,21 @@ export async function analyzeComparables(
   filters: ItemFilters,
   stats: StatFilter[],
   report: Report,
-): Promise<ComparableGroup[]> {
+): Promise<ComparableResult> {
   const readers = statReaders(comparableMods(stats));
   const top = strongest(readers);
   let open = [...readers.keys()].filter((s) => readers.size < 3 || s !== top);
-  const request = (counted: StatFilter[]) => {
+  const request = (counted: StatFilter[], slack = 1) => {
     const body = createTradeRequest(
       filters,
       stats.map((s) => (readers.has(s) ? { ...s, disabled: false } : s)),
       item,
     );
-    allButOne(body, counted);
+    allBut(body, counted, slack);
     return body;
   };
+  const fewer = new Map<number, Map<string, number>>();
+  let slack = 1;
   const key = classKey(item, filters);
 
   const found = new Map<StatFilter | undefined, Map<string, number>>(
@@ -173,20 +205,32 @@ export async function analyzeComparables(
   let total: number | undefined;
   for (let round = 0; round < MAX_ROUNDS && open.length >= 2; round++) {
     const { search, prices } = await cheapest(
-      request(open),
+      request(open, slack),
       filters,
       report,
       ROUND_FETCH,
     );
     const seen = new Map<StatFilter | undefined, number>();
+    let others = 0;
     for (const { listing, price } of prices) {
       const values = listingMods(listing.item);
+      if (isSelf(item, readers, values, listing.item)) continue;
+      others++;
       const missing = open.filter(
         (s) => !meets(s, readers.get(s)!.read(values, listing.item)),
       );
-      if (missing.length > 1) continue;
+      if (missing.length > 1) {
+        const group = fewer.get(missing.length) ?? new Map<string, number>();
+        fewer.set(missing.length, group.set(listing.id, price));
+        continue;
+      }
       found.get(missing[0])!.set(listing.id, price);
       seen.set(missing[0], (seen.get(missing[0]) ?? 0) + 1);
+    }
+    if (!others && slack < MAX_SLACK && open.length - slack > 1) {
+      slack++;
+      report.status(`No near matches, trying all but ${slack} of your mods…`);
+      continue;
     }
     const sawAll = prices.length >= search.total;
     if (sawAll) {
@@ -219,6 +263,9 @@ export async function analyzeComparables(
     const exact = await cheapest(request([]), filters, report, EXACT_FETCH);
     total = exact.search.total;
     for (const { listing, price } of exact.prices) {
+      if (isSelf(item, readers, listingMods(listing.item), listing.item)) {
+        continue;
+      }
       found.get(undefined)!.set(listing.id, price);
     }
     if (exact.prices.length >= exact.search.total) {
@@ -231,7 +278,17 @@ export async function analyzeComparables(
   }
 
   const base = floorOf([...found.get(undefined)!.values()]);
-  return [...found].map(([dropped, byId]) => {
+  const nearest = Math.min(...fewer.keys());
+  const closest =
+    [...found.values()].every((g) => !g.size) && fewer.size
+      ? {
+          have: readers.size - nearest,
+          of: readers.size,
+          floor: floorOf([...fewer.get(nearest)!.values()])!,
+          seen: fewer.get(nearest)!.size,
+        }
+      : undefined;
+  const groups = [...found].map(([dropped, byId]) => {
     const prices = [...byId.values()];
     const observed = floorOf(prices);
     const beta = dropped && modelBeta(dropped);
@@ -252,6 +309,7 @@ export async function analyzeComparables(
       total: dropped ? undefined : total,
     };
   });
+  return { groups, closest };
 }
 
 function strongest(readers: Map<StatFilter, unknown>) {
@@ -345,7 +403,7 @@ export function summarizeListing(results: PricingResult[], mods: StatFilter[]) {
   const annotated = results.filter((r) => r.nearMatch);
   const cheapest = new Map<string, PricingResult>();
   for (const r of annotated) {
-    if (!r.priceDivines) continue;
+    if (!r.priceDivines || r.nearMatch!.self) continue;
     const key = `${r.accountName}|${r.nearMatch!.exact ? "" : r.nearMatch!.missing?.statRef}`;
     const seen = cheapest.get(key);
     if (!seen || r.priceDivines < seen.priceDivines!) cheapest.set(key, r);

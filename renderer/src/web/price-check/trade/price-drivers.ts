@@ -69,7 +69,10 @@ export async function findPriceDrivers(
   filters: ItemFilters,
   stats: StatFilter[],
 ): Promise<PriceDriver[]> {
-  const features = stats.map(toFeature).filter((f) => f != null);
+  const features = stats
+    .filter((s) => s.tag !== FilterTag.Implicit)
+    .map(toFeature)
+    .filter((f) => f != null);
   if (!features.length) return [];
 
   const key = classKey(item, filters);

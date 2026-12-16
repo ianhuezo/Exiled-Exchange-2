@@ -25,6 +25,10 @@
       Fair: {{ fair.price }}
       <span class="text-gray-500">{{ fair.basis }}</span>
     </div>
+    <div v-if="closest" class="text-gray-500">
+      Closest listed: {{ closest.have }} of your {{ closest.of }} mods, from
+      {{ price(closest.floor) }} ({{ closest.seen }} seen)
+    </div>
     <div v-if="open" class="text-gray-500">Open: {{ open }}</div>
     <div v-if="error" class="text-red-400">{{ error }}</div>
   </div>
@@ -39,7 +43,12 @@ import {
   ItemHasEmptyModifier,
   StatFilter,
 } from "../filters/interfaces";
-import { analyzeComparables, ComparableGroup, modLabel } from "./comparables";
+import {
+  analyzeComparables,
+  ComparableGroup,
+  ComparableResult,
+  modLabel,
+} from "./comparables";
 
 const MIN_FOR_BOUND = 2;
 
@@ -52,6 +61,7 @@ export default defineComponent({
   setup(props) {
     const { autoCurrency } = usePoeninja();
     const groups = ref<ComparableGroup[]>([]);
+    const closest = ref<ComparableResult["closest"]>();
     const status = ref("Searching…");
     const error = ref("");
     let cancelled = false;
@@ -61,7 +71,10 @@ export default defineComponent({
       status: (text) => (status.value = text),
       cancelled: () => cancelled,
     })
-      .then((result) => (groups.value = result))
+      .then((result) => {
+        groups.value = result.groups;
+        closest.value = result.closest;
+      })
       .catch((e) => (error.value = (e as Error).message))
       .finally(() => (status.value = ""));
 
@@ -81,6 +94,8 @@ export default defineComponent({
     return {
       status,
       error,
+      closest,
+      price,
       rows: computed(() => {
         if (!all.value) return [];
         const base = all.value.floor;
@@ -139,10 +154,16 @@ export default defineComponent({
               : "cheapest with every mod",
           };
         }
-        return low
+        if (low) {
+          return {
+            price: `at least ${from}`,
+            basis: "nothing listed with every mod",
+          };
+        }
+        return closest.value
           ? {
-              price: `at least ${from}`,
-              basis: "nothing listed with every mod",
+              price: `at least ${price(closest.value.floor)}`,
+              basis: `no near matches; closest listed has ${closest.value.have} of your ${closest.value.of} mods`,
             }
           : undefined;
       }),

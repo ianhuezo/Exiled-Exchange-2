@@ -3,7 +3,10 @@
     Too few of this item's mods are checked to price it. Use Analyze, or check
     more mods.
   </div>
-  <div v-else-if="view" class="mb-2 px-2">
+  <div v-else-if="!view" class="mb-2 px-2 text-gray-400">
+    No comparable listings with a usable price in view. Use Analyze.
+  </div>
+  <div v-else class="mb-2 px-2">
     <div class="flex items-center gap-x-2">
       <span class="text-gray-400">{{ view.headline }}</span>
       <item-quick-price
