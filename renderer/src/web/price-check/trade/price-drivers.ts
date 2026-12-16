@@ -15,7 +15,7 @@ import { RATE_LIMIT_RULES } from "./common";
 import { RateLimiter } from "./RateLimiter";
 
 const SAMPLE_SIZE = { full: 100, reduced: 40 };
-const FULL_SAMPLE_SPARE = 0.6;
+const USER_SHARE = 0.8;
 const SEARCH_RESERVE = 1;
 const FETCH_RESERVE = 2;
 const MIN_SAMPLES = 15;
@@ -124,10 +124,7 @@ export async function findPriceDrivers(
 
 function sampleSize() {
   const fetch = RATE_LIMIT_RULES.FETCH;
-  const spare = [...fetch]
-    .filter((rl) => rl.window >= 60)
-    .every((rl) => rl.available >= rl.max * FULL_SAMPLE_SPARE);
-  if (spare && leavesRoom(SAMPLE_SIZE.full / 10 + FETCH_RESERVE, fetch)) {
+  if (leavesRoom(SAMPLE_SIZE.full / 10 + FETCH_RESERVE, fetch)) {
     return SAMPLE_SIZE.full;
   }
   if (leavesRoom(SAMPLE_SIZE.reduced / 10 + FETCH_RESERVE, fetch)) {
@@ -137,8 +134,12 @@ function sampleSize() {
 }
 
 function leavesRoom(count: number, limiters: Set<RateLimiter>) {
-  const synced = [...limiters].some((rl) => rl.window >= 60);
-  return !synced || RateLimiter.estimateTime(count, limiters) === 0;
+  const long = [...limiters].filter((rl) => rl.window >= 60);
+  return (
+    !long.length ||
+    (RateLimiter.estimateTime(count, limiters) === 0 &&
+      long.every((rl) => rl.available - count >= rl.max * USER_SHARE))
+  );
 }
 
 function toFeature(filter: StatFilter): Feature | undefined {
