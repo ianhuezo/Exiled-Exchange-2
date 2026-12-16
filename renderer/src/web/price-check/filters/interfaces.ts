@@ -145,6 +145,7 @@ export interface StatFilter {
   };
   hidden?: string;
   disabled: boolean; // NOTE: mutable in UI
+  priceImpact?: number;
   additionalInfo?: {
     elementalInfo?: {
       [key: string]: StatFilterRoll;

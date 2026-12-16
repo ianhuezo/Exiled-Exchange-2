@@ -614,6 +614,10 @@ export function refEffectsPseudos(ref: string): boolean {
   );
 }
 
+export function pseudoComponents(pseudoRef: string) {
+  return PSEUDO_RULES.find((rule) => rule.pseudo === pseudoRef)?.stats;
+}
+
 export function translatedEffectsPseudos(translated: string): boolean {
   // get the ref from the translated string
   const stat = tryParseTranslation(

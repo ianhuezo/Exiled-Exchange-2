@@ -115,6 +115,19 @@
               }}</span
             >
             <filter-modifier-tiers :filter="filter" :item="item" />
+            <span
+              v-if="filter.priceImpact != null"
+              class="whitespace-nowrap text-xs leading-none"
+              :class="
+                filter.priceImpact >= 0.15 ? 'text-green-400' : 'text-gray-500'
+              "
+              ><i class="fas fa-coins mr-1"></i
+              >{{
+                filter.priceImpact >= 1
+                  ? `×${(1 + filter.priceImpact).toFixed(1)}`
+                  : `${filter.priceImpact >= 0 ? "+" : ""}${Math.round(filter.priceImpact * 100)}%`
+              }}</span
+            >
             <filter-modifier-item-has-empty
               :filter="filter"
               v-if="tradeId === 'item.has_empty_modifier'"

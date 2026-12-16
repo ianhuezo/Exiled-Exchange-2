@@ -378,9 +378,7 @@ interface TradeRequest {
       };
     };
   };
-  sort: {
-    price: "asc";
-  };
+  sort: { price: "asc" } | { indexed: "desc" };
 }
 
 export interface SearchResult {
@@ -419,7 +417,7 @@ interface FetchResultMod {
   mods?: FetchModInfo[];
 }
 
-interface FetchResult {
+export interface FetchResult {
   id: string;
   item: {
     w: 2;
@@ -1321,15 +1319,10 @@ export async function requestTradeResultList(
   return data;
 }
 
-export async function requestResults(
+export async function requestFetchResults(
   queryId: string,
   resultIds: string[],
-  opts: { accountName: string },
-): Promise<PricingResult[]> {
-  const { cachedCurrencyByQuery, xchgRateCurrency } = usePoeninja();
-  // Solves cached results showing random incorrect values
-  cache.purgeIfDifferentCurrency(xchgRateCurrency.value?.id);
-
+): Promise<FetchResult[]> {
   let data = cache.get<FetchResult[]>(resultIds);
 
   if (!data) {
@@ -1355,6 +1348,20 @@ export async function requestResults(
       Cache.deriveTtl(...RATE_LIMIT_RULES.SEARCH, ...RATE_LIMIT_RULES.FETCH),
     );
   }
+
+  return data;
+}
+
+export async function requestResults(
+  queryId: string,
+  resultIds: string[],
+  opts: { accountName: string },
+): Promise<PricingResult[]> {
+  const { cachedCurrencyByQuery, xchgRateCurrency } = usePoeninja();
+  // Solves cached results showing random incorrect values
+  cache.purgeIfDifferentCurrency(xchgRateCurrency.value?.id);
+
+  const data = await requestFetchResults(queryId, resultIds);
 
   return data.map<PricingResult>((result) => {
     let displayItem: DisplayItem | undefined;

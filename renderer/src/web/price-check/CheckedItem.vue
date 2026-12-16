@@ -88,7 +88,8 @@ import {
   createTradeRequest,
 } from "./trade/pathofexile-trade";
 import { AppConfig, TipsFrequency } from "@/web/Config";
-import { FilterPreset } from "./filters/interfaces";
+import { FilterPreset, ItemFilters, StatFilter } from "./filters/interfaces";
+import { findPriceDrivers } from "./trade/price-drivers";
 import { PriceCheckWidget } from "../overlay/interfaces";
 import { useLeagues } from "@/web/background/Leagues";
 import { randomTip, TIP_FREQUENCY_MAP } from "../help/tips";
@@ -145,6 +146,28 @@ export default defineComponent({
     // FiltersBlock.vue
     const filtersComponent = ref<ComponentPublicInstance>(null!);
 
+    async function applyPriceDrivers(
+      item: ParsedItem,
+      filters: ItemFilters,
+      stats: StatFilter[],
+    ) {
+      const before = stats.map((s) => s.disabled).join();
+      const drivers = await findPriceDrivers(item, filters, stats).catch(
+        (e) => {
+          console.warn(e);
+          return [];
+        },
+      );
+      if (props.item !== item || doSearch.value) return;
+      const toggle =
+        drivers.some((d) => d.enable) &&
+        stats.map((s) => s.disabled).join() === before;
+      for (const { filter, effect, enable } of drivers) {
+        filter.priceImpact = effect;
+        if (toggle) filter.disabled = !enable;
+      }
+    }
+
     watch(
       () => props.item,
       (item, prevItem) => {
@@ -196,6 +219,12 @@ export default defineComponent({
 
         if (tradeAPI.value === "bulk") {
           itemFilters.value.trade.listingType = "online";
+        } else if (
+          (item.rarity === ItemRarity.Rare ||
+            item.rarity === ItemRarity.Magic) &&
+          presets.value.active === "filters.preset_pseudo"
+        ) {
+          applyPriceDrivers(item, itemFilters.value, itemStats.value);
         }
         performance.mark("checked-item-switch-item-end");
       },
