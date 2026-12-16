@@ -119,13 +119,13 @@
               v-if="filter.priceImpact != null"
               class="whitespace-nowrap text-xs leading-none"
               :class="
-                filter.priceImpact >= 0.15 ? 'text-green-400' : 'text-gray-500'
+                filter.priceImpact.strong ? 'text-green-400' : 'text-gray-500'
               "
               ><i class="fas fa-coins mr-1"></i
               >{{
-                filter.priceImpact >= 1
-                  ? `×${(1 + filter.priceImpact).toFixed(1)}`
-                  : `${filter.priceImpact >= 0 ? "+" : ""}${Math.round(filter.priceImpact * 100)}%`
+                filter.priceImpact.effect >= 1
+                  ? `×${(1 + filter.priceImpact.effect).toFixed(1)}`
+                  : `${filter.priceImpact.effect >= 0 ? "+" : ""}${Math.round(filter.priceImpact.effect * 100)}%`
               }}</span
             >
             <filter-modifier-item-has-empty

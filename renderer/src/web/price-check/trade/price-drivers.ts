@@ -16,7 +16,8 @@ const SAMPLE_SIZE = 40;
 const MIN_SAMPLES = 15;
 const MAX_DRIVERS = 4;
 const MIN_LOG_EFFECT = Math.log(1.15);
-const RIDGE = 1;
+const RIDGE = 0.05;
+const TAU = 0.25;
 
 const PROPERTY_KEYS: Record<string, keyof FetchResultExtended> = {
   "item.armour": "ar",
@@ -38,6 +39,7 @@ interface Feature {
 export interface PriceDriver {
   filter: StatFilter;
   effect: number;
+  strong: boolean;
   enable: boolean;
 }
 
@@ -97,15 +99,17 @@ export async function findPriceDrivers(
   }
   if (y.length < MIN_SAMPLES) return [];
 
-  const beta = robustRidge(X, y);
-  return features
-    .map((f, j) => ({ filter: f.filter, beta: beta[j] }))
-    .sort((a, b) => b.beta - a.beta)
-    .map(({ filter, beta }, rank) => ({
-      filter,
-      effect: Math.exp(beta) - 1,
-      enable: rank < MAX_DRIVERS && beta >= MIN_LOG_EFFECT,
-    }));
+  const fit = quantileRidge(X, y);
+  const se = standardErrors(X, y, fit);
+  const ranked = features
+    .map((f, j) => ({
+      filter: f.filter,
+      effect: Math.exp(fit.beta[j]) - 1,
+      strong: fit.beta[j] >= MIN_LOG_EFFECT && fit.beta[j] >= 2 * se[j],
+    }))
+    .sort((a, b) => b.effect - a.effect);
+  const picked = ranked.filter((d) => d.strong).slice(0, MAX_DRIVERS);
+  return ranked.map((d) => ({ ...d, enable: picked.includes(d) }));
 }
 
 function toFeature(filter: StatFilter): Feature | undefined {
@@ -188,43 +192,77 @@ function priceInDivines(currency: string, amount: number) {
   return rate ? amount * rate : undefined;
 }
 
-function robustRidge(X: number[][], y: number[]) {
-  const first = ridge(X, y);
-  const resid = X.map((row, k) =>
-    Math.abs(
-      y[k] -
-        first.intercept -
-        row.reduce((s, v, j) => s + v * first.beta[j], 0),
-    ),
-  );
-  const cutoff = 2.5 * 1.4826 * median(resid);
-  const keep = resid.map((r) => r <= cutoff);
-  const kept = keep.filter(Boolean).length;
-  if (kept < MIN_SAMPLES) return first.beta;
-  return ridge(
-    X.filter((_, k) => keep[k]),
-    y.filter((_, k) => keep[k]),
-  ).beta;
+interface Fit {
+  beta: number[];
+  intercept: number;
+  A: number[][];
 }
 
-function ridge(X: number[][], y: number[]) {
-  const n = y.length;
-  const xMean = X[0].map((_, j) => X.reduce((s, row) => s + row[j], 0) / n);
-  const yMean = y.reduce((a, b) => a + b) / n;
+function quantileRidge(X: number[][], y: number[]) {
+  let fit = ridge(
+    X,
+    y,
+    y.map(() => 1),
+  );
+  for (let it = 0; it < 100; it++) {
+    const w = residuals(fit, X, y).map(
+      (r) => (r >= 0 ? TAU : 1 - TAU) / Math.max(Math.abs(r), 0.05),
+    );
+    fit = ridge(X, y, w);
+  }
+  return fit;
+}
+
+function standardErrors(X: number[][], y: number[], fit: Fit) {
+  const { A } = ridge(
+    X,
+    y,
+    y.map(() => 1),
+  );
+  const sd = 1.4826 * median(residuals(fit, X, y).map(Math.abs));
+  return A.map(
+    (_, j) =>
+      sd *
+      Math.sqrt(
+        Math.max(
+          solve(
+            A,
+            A.map((_, i) => (i === j ? 1 : 0)),
+          )[j],
+          0,
+        ),
+      ),
+  );
+}
+
+function residuals(fit: Fit, X: number[][], y: number[]) {
+  return X.map(
+    (row, k) =>
+      y[k] - row.reduce((s, v, j) => s + v * fit.beta[j], fit.intercept),
+  );
+}
+
+function ridge(X: number[][], y: number[], w: number[]): Fit {
+  const W = w.reduce((a, b) => a + b);
+  const xMean = X[0].map(
+    (_, j) => X.reduce((s, row, k) => s + w[k] * row[j], 0) / W,
+  );
+  const yMean = y.reduce((s, v, k) => s + w[k] * v, 0) / W;
   const A = xMean.map((_, i) =>
     xMean.map((_, j) =>
       X.reduce(
-        (s, row) => s + (row[i] - xMean[i]) * (row[j] - xMean[j]),
-        i === j ? RIDGE : 0,
+        (s, row, k) => s + w[k] * (row[i] - xMean[i]) * (row[j] - xMean[j]),
+        0,
       ),
     ),
   );
+  A.forEach((row, i) => (row[i] = row[i] * (1 + RIDGE) + 1e-9));
   const b = xMean.map((_, i) =>
-    X.reduce((s, row, k) => s + (row[i] - xMean[i]) * (y[k] - yMean), 0),
+    X.reduce((s, row, k) => s + w[k] * (row[i] - xMean[i]) * (y[k] - yMean), 0),
   );
   const beta = solve(A, b);
   const intercept = yMean - beta.reduce((s, bj, j) => s + bj * xMean[j], 0);
-  return { beta, intercept };
+  return { beta, intercept, A };
 }
 
 function solve(A: number[][], b: number[]) {

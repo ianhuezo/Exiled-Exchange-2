@@ -162,8 +162,8 @@ export default defineComponent({
       const toggle =
         drivers.some((d) => d.enable) &&
         stats.map((s) => s.disabled).join() === before;
-      for (const { filter, effect, enable } of drivers) {
-        filter.priceImpact = effect;
+      for (const { filter, effect, strong, enable } of drivers) {
+        filter.priceImpact = { effect, strong };
         if (toggle) filter.disabled = !enable;
       }
     }
