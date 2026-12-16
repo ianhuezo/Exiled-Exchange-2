@@ -13,6 +13,7 @@ const USEFUL = 1;
 const FILLER = 0;
 const MAX_LEVEL = 3;
 const MIN_COMPARABLES = 5;
+const ITEM_LEVEL_SPREAD = 3;
 
 type Test = (f: StatFilter) => boolean;
 type Rule = [Test, number];
@@ -327,4 +328,26 @@ export async function chooseLevel(
     level -= 1;
   }
   return { level, totals };
+}
+
+export function nearItemLevel(
+  item: ParsedItem,
+  filters: ItemFilters,
+  stats: StatFilter[],
+) {
+  const ilvl = filters.itemLevel;
+  if (
+    !ilvl ||
+    !item.itemLevel ||
+    !stats.some((s) => s.tradeId[0] === "item.has_empty_modifier")
+  )
+    return;
+  filters.itemLevel = {
+    value: Math.max(1, ilvl.value - ITEM_LEVEL_SPREAD),
+    max:
+      ilvl.value < item.itemLevel
+        ? undefined
+        : item.itemLevel + ITEM_LEVEL_SPREAD,
+    disabled: false,
+  };
 }

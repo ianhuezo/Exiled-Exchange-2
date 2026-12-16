@@ -569,6 +569,8 @@ export interface PricingResult {
   inDemand?: boolean;
   gone?: boolean;
   self?: boolean;
+  better?: boolean;
+  listedAt?: number;
   priceDivines?: number;
 }
 
@@ -1361,7 +1363,7 @@ export async function requestResults(
     accountName: string;
     annotate?: (
       raw: FetchResult,
-    ) => Pick<PricingResult, "self" | "priceDivines">;
+    ) => Pick<PricingResult, "self" | "better" | "listedAt" | "priceDivines">;
   },
 ): Promise<PricingResult[]> {
   const { cachedCurrencyByQuery, xchgRateCurrency } = usePoeninja();

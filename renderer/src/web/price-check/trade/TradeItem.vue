@@ -3,7 +3,10 @@
   <tr
     ref="target"
     class="cursor-pointer"
-    :class="{ 'bg-green-900 bg-opacity-40': highlight }"
+    :class="{
+      'bg-green-900 bg-opacity-40': highlight,
+      'opacity-50': result.better && !highlight,
+    }"
     @click="togglePin"
     @mouseenter="isHovered = true"
     @mouseleave="isHovered = false"

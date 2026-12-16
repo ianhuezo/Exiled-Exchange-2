@@ -11,10 +11,10 @@
       />
     </div>
     <div class="text-xs text-gray-500">
-      middle of the first cluster of similar asks,
-      {{ cluster.sellers }} sellers{{
-        cluster.skipped ? `, ${cluster.skipped} lower outliers skipped` : ""
-      }}; click the highlighted row to view it
+      {{ reason }}; highlighted row, listed {{ age }}
+    </div>
+    <div v-if="cluster.better" class="text-xs text-gray-500">
+      {{ cluster.better }} clearly better listings left out (dimmed)
     </div>
     <div v-if="checked.length" class="text-xs text-gray-500">
       Compared on what buyers search: {{ checked.join(", ") }}
@@ -26,7 +26,8 @@
 </template>
 
 <script lang="ts">
-import { defineComponent, PropType } from "vue";
+import { computed, defineComponent, PropType } from "vue";
+import { DateTime } from "luxon";
 import { ParsedItem } from "@/parser";
 import { usePoeninja } from "@/web/background/Prices";
 import ItemQuickPrice from "@/web/ui/ItemQuickPrice.vue";
@@ -42,9 +43,26 @@ export default defineComponent({
     },
     checked: { type: Array as PropType<string[]>, required: true },
   },
-  setup() {
+  setup(props) {
     const { autoCurrency } = usePoeninja();
-    return { autoCurrency };
+    const age = computed(() =>
+      props.cluster?.listedAt
+        ? DateTime.fromMillis(props.cluster.listedAt).toRelative({
+            style: "short",
+          })
+        : "",
+    );
+    const reason = computed(() => {
+      const c = props.cluster!;
+      if (c.cap === "better")
+        return `${c.sellers ? "" : "no close matches; "}a better listing asks this, go under it`;
+      if (c.cap === "stale")
+        return "a similar listing has sat unsold at this price for over a day";
+      return `middle of the first cluster of similar asks, ${c.sellers} sellers${
+        c.skipped ? `, ${c.skipped} lower outliers skipped` : ""
+      }`;
+    });
+    return { autoCurrency, age, reason };
   },
 });
 </script>

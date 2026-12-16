@@ -10,7 +10,7 @@ import {
   requestTradeResultList,
   requestResults,
 } from "@/web/price-check/trade/pathofexile-trade";
-import { selfAnnotator } from "./comparables";
+import { listingAnnotator } from "./comparables";
 import { classKey, poolListings } from "./price-drivers";
 
 const API_FETCH_LIMIT = 100;
@@ -67,7 +67,7 @@ export function useTradeApi() {
       const _searchId = searchId;
       const annotate =
         item.rarity === ItemRarity.Rare || item.rarity === ItemRarity.Magic
-          ? selfAnnotator(item, stats)
+          ? listingAnnotator(item, stats)
           : undefined;
       priced.value = Boolean(annotate);
       const request = createTradeRequest(filters, stats, item);

@@ -100,7 +100,12 @@ import {
 import { AppConfig, TipsFrequency } from "@/web/Config";
 import { FilterPreset, ItemFilters, StatFilter } from "./filters/interfaces";
 import { findPriceDrivers } from "./trade/price-drivers";
-import { checkLevel, chooseLevel, desiredMods } from "./trade/desirability";
+import {
+  checkLevel,
+  chooseLevel,
+  desiredMods,
+  nearItemLevel,
+} from "./trade/desirability";
 import { PriceCheckWidget } from "../overlay/interfaces";
 import { useLeagues } from "@/web/background/Leagues";
 import { randomTip, TIP_FREQUENCY_MAP } from "../help/tips";
@@ -181,6 +186,7 @@ export default defineComponent({
       filters: ItemFilters,
       stats: StatFilter[],
     ) {
+      nearItemLevel(item, filters, stats);
       const top = desiredMods(item, stats);
       if (!top.length) return;
       checkLevel(stats, top, Math.min(2, top.length));

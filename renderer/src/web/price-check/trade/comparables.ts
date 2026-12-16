@@ -21,6 +21,8 @@ const ROUND_FETCH = 20;
 const MAX_ROUNDS = 3;
 const PRIOR = 2;
 const CLUSTER_SPREAD = 1.35;
+const BETTER_BY = 1.5;
+const STALE_MS = 24 * 3600_000;
 const EXACT_FETCH = 10;
 const FLOOR_OF = 3;
 const MAX_SLACK = 3;
@@ -66,17 +68,25 @@ export function comparableMods(stats: StatFilter[]) {
     .map(({ s }) => s);
 }
 
-export function selfAnnotator(item: ParsedItem, stats: StatFilter[]) {
+export function listingAnnotator(item: ParsedItem, stats: StatFilter[]) {
   const readers = statReaders(comparableMods(stats));
-  return (raw: FetchResult) => ({
-    self: isSelf(item, readers, listingMods(raw.item), raw.item),
-    priceDivines:
-      raw.listing.price &&
-      priceInDivines(raw.listing.price.currency, raw.listing.price.amount),
-  });
+  const searched = [...readers].filter(([s, f]) => !s.disabled && f.own > 0);
+  return (raw: FetchResult) => {
+    const values = listingMods(raw.item);
+    return {
+      self: isSelf(item, readers, values, raw.item),
+      better: searched.some(
+        ([, f]) => f.read(values, raw.item) > f.own * BETTER_BY,
+      ),
+      listedAt: Date.parse(raw.listing.indexed),
+      priceDivines:
+        raw.listing.price &&
+        priceInDivines(raw.listing.price.currency, raw.listing.price.amount),
+    };
+  };
 }
 
-export function clusterPrice(results: PricingResult[]) {
+function perSeller(results: PricingResult[]) {
   const best = new Map<string, PricingResult>();
   for (const r of results) {
     if (!r.priceDivines || r.self) continue;
@@ -84,27 +94,40 @@ export function clusterPrice(results: PricingResult[]) {
     if (!seen || r.priceDivines < seen.priceDivines!)
       best.set(r.accountName, r);
   }
-  const sorted = [...best.values()].sort(
-    (a, b) => a.priceDivines! - b.priceDivines!,
-  );
-  if (!sorted.length) return undefined;
-  let pick = Math.min(1, sorted.length - 1);
+  return [...best.values()].sort((a, b) => a.priceDivines! - b.priceDivines!);
+}
+
+export function clusterPrice(results: PricingResult[], now = Date.now()) {
+  const close = perSeller(results.filter((r) => !r.better));
+  const better = perSeller(results.filter((r) => r.better));
+  let pick: PricingResult | undefined = close[Math.min(1, close.length - 1)];
   let skipped = 0;
-  for (let i = 0; i + 2 < sorted.length; i++) {
-    if (
-      sorted[i + 2].priceDivines! <=
-      sorted[i].priceDivines! * CLUSTER_SPREAD
-    ) {
-      pick = i + 1;
+  for (let i = 0; i + 2 < close.length; i++) {
+    if (close[i + 2].priceDivines! <= close[i].priceDivines! * CLUSTER_SPREAD) {
+      pick = close[i + 1];
       skipped = i;
       break;
     }
   }
+  let cap: "stale" | "better" | undefined;
+  for (const [kind, r] of [
+    ["stale", close.find((r) => now - r.listedAt! >= STALE_MS)],
+    ["better", better[0]],
+  ] as const) {
+    if (r && (!pick || r.priceDivines! < pick.priceDivines!)) {
+      pick = r;
+      cap = kind;
+    }
+  }
+  if (!pick) return undefined;
   return {
-    price: sorted[pick].priceDivines!,
-    id: sorted[pick].id,
-    sellers: sorted.length,
+    price: pick.priceDivines!,
+    id: pick.id,
+    listedAt: pick.listedAt,
+    sellers: close.length,
+    better: better.length,
     skipped,
+    cap,
   };
 }
 
