@@ -568,12 +568,7 @@ export interface PricingResult {
   displayItem?: DisplayItem;
   inDemand?: boolean;
   gone?: boolean;
-  nearMatch?: {
-    self: boolean;
-    exact: boolean;
-    missing?: StatFilter;
-    shortfall?: number;
-  };
+  self?: boolean;
   priceDivines?: number;
 }
 
@@ -1366,7 +1361,7 @@ export async function requestResults(
     accountName: string;
     annotate?: (
       raw: FetchResult,
-    ) => Pick<PricingResult, "nearMatch" | "priceDivines">;
+    ) => Pick<PricingResult, "self" | "priceDivines">;
   },
 ): Promise<PricingResult[]> {
   const { cachedCurrencyByQuery, xchgRateCurrency } = usePoeninja();

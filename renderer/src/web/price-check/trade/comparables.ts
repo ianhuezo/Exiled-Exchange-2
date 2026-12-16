@@ -1,4 +1,4 @@
-import { ItemRarity, ParsedItem } from "@/parser";
+import { ParsedItem } from "@/parser";
 import { ItemFilters, StatFilter } from "../filters/interfaces";
 import {
   createTradeRequest,
@@ -20,7 +20,7 @@ import {
 const ROUND_FETCH = 20;
 const MAX_ROUNDS = 3;
 const PRIOR = 2;
-const LIST_QUANTILE_FROM = 8;
+const CLUSTER_SPREAD = 1.35;
 const EXACT_FETCH = 10;
 const FLOOR_OF = 3;
 const MAX_SLACK = 3;
@@ -66,63 +66,45 @@ export function comparableMods(stats: StatFilter[]) {
     .map(({ s }) => s);
 }
 
-export function nearMatch(
-  item: ParsedItem,
-  stats: StatFilter[],
-  scope: "all" | "checked",
-) {
-  if (item.rarity !== ItemRarity.Rare && item.rarity !== ItemRarity.Magic) {
-    return undefined;
+export function selfAnnotator(item: ParsedItem, stats: StatFilter[]) {
+  const readers = statReaders(comparableMods(stats));
+  return (raw: FetchResult) => ({
+    self: isSelf(item, readers, listingMods(raw.item), raw.item),
+    priceDivines:
+      raw.listing.price &&
+      priceInDivines(raw.listing.price.currency, raw.listing.price.amount),
+  });
+}
+
+export function clusterPrice(results: PricingResult[]) {
+  const best = new Map<string, PricingResult>();
+  for (const r of results) {
+    if (!r.priceDivines || r.self) continue;
+    const seen = best.get(r.accountName);
+    if (!seen || r.priceDivines < seen.priceDivines!)
+      best.set(r.accountName, r);
   }
-  const everything = statReaders(comparableMods(stats));
-  const checked = [...everything.keys()].filter((s) => !s.disabled);
-  const readers =
-    scope === "all"
-      ? everything
-      : new Map([...everything].filter(([s]) => !s.disabled));
-  const top = strongest(readers);
-  const mods = [...readers.keys()].filter((s) => readers.size < 3 || s !== top);
-  const build = (filters: ItemFilters, counted: StatFilter[]) => {
-    const body = createTradeRequest(
-      filters,
-      stats.map((s) =>
-        scope === "all" && readers.has(s) ? { ...s, disabled: false } : s,
-      ),
-      item,
-    );
-    allButOne(body, counted);
-    return body;
-  };
+  const sorted = [...best.values()].sort(
+    (a, b) => a.priceDivines! - b.priceDivines!,
+  );
+  if (!sorted.length) return undefined;
+  let pick = Math.min(1, sorted.length - 1);
+  let skipped = 0;
+  for (let i = 0; i + 2 < sorted.length; i++) {
+    if (
+      sorted[i + 2].priceDivines! <=
+      sorted[i].priceDivines! * CLUSTER_SPREAD
+    ) {
+      pick = i + 1;
+      skipped = i;
+      break;
+    }
+  }
   return {
-    mods,
-    required: mods.includes(top!) ? undefined : top,
-    thin: checked.length < Math.max(2, Math.ceil(everything.size / 2)),
-    request: (filters: ItemFilters) => build(filters, mods),
-    exactRequest: (filters: ItemFilters) => build(filters, []),
-    annotate: (raw: FetchResult) => {
-      const values = listingMods(raw.item);
-      const missing = mods.filter(
-        (s) => !meets(s, readers.get(s)!.read(values, raw.item)),
-      );
-      const short = missing[0] && readers.get(missing[0])!;
-      return {
-        nearMatch: {
-          self: isSelf(item, everything, values, raw.item),
-          exact: !missing.length,
-          missing: missing[0],
-          shortfall:
-            short &&
-            1 -
-              Math.min(
-                1,
-                Math.max(0, short.read(values, raw.item) / short.own),
-              ),
-        },
-        priceDivines:
-          raw.listing.price &&
-          priceInDivines(raw.listing.price.currency, raw.listing.price.amount),
-      };
-    },
+    price: sorted[pick].priceDivines!,
+    id: sorted[pick].id,
+    sellers: sorted.length,
+    skipped,
   };
 }
 
@@ -157,10 +139,6 @@ function statReaders(mods: StatFilter[]) {
           m[1] != null,
       ),
   );
-}
-
-function allButOne(body: TradeRequest, mods: StatFilter[]) {
-  allBut(body, mods, 1);
 }
 
 function allBut(body: TradeRequest, mods: StatFilter[], slack: number) {
@@ -395,63 +373,4 @@ async function waitForRoom(report: Report) {
 
 function reserve(limiters: Set<RateLimiter>, count: number) {
   return [...limiters].some((rl) => rl.window >= 60) ? count : 0;
-}
-
-const MIN_FOR_BOUND = 2;
-
-export function summarizeListing(results: PricingResult[], mods: StatFilter[]) {
-  const annotated = results.filter((r) => r.nearMatch);
-  const cheapest = new Map<string, PricingResult>();
-  for (const r of annotated) {
-    if (!r.priceDivines || r.nearMatch!.self) continue;
-    const key = `${r.accountName}|${r.nearMatch!.exact ? "" : r.nearMatch!.missing?.statRef}`;
-    const seen = cheapest.get(key);
-    if (!seen || r.priceDivines < seen.priceDivines!) cheapest.set(key, r);
-  }
-  const priced = [...cheapest.values()];
-  if (
-    !priced.length ||
-    priced.length * 2 < new Set(annotated.map((r) => r.accountName)).size
-  ) {
-    return undefined;
-  }
-  const candidates = new Map<string, { value: number; exact: boolean }>();
-  for (const r of priced) {
-    const beta = r.nearMatch!.missing && modelBeta(r.nearMatch!.missing);
-    const value = r.nearMatch!.exact
-      ? r.priceDivines!
-      : beta != null && r.nearMatch!.shortfall != null
-        ? r.priceDivines! * Math.exp(beta * r.nearMatch!.shortfall)
-        : undefined;
-    const seen = candidates.get(r.accountName);
-    if (value != null && (!seen || value < seen.value)) {
-      candidates.set(r.accountName, { value, exact: r.nearMatch!.exact });
-    }
-  }
-  const ranked = [...candidates.values()].sort((a, b) => a.value - b.value);
-  const listAt = ranked.length
-    ? ranked[
-        ranked.length >= LIST_QUANTILE_FROM
-          ? Math.floor(ranked.length * 0.25)
-          : Math.min(1, ranked.length - 1)
-      ].value
-    : undefined;
-  const groups = mods
-    .map((mod) => {
-      const prices = priced
-        .filter((r) => r.nearMatch!.missing === mod)
-        .map((r) => r.priceDivines!);
-      return { mod, count: prices.length, floor: floorOf(prices) };
-    })
-    .sort((a, b) => (a.floor ?? Infinity) - (b.floor ?? Infinity));
-  const bounds = groups
-    .filter((g) => g.count >= MIN_FOR_BOUND)
-    .map((g) => g.floor!);
-  return {
-    listAt,
-    exactCount: ranked.filter((c) => c.exact).length,
-    adjustedCount: ranked.filter((c) => !c.exact).length,
-    lower: bounds.length ? Math.max(...bounds) : undefined,
-    groups,
-  };
 }

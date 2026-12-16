@@ -1,4 +1,4 @@
-import { ParsedItem } from "@/parser";
+import { ItemRarity, ParsedItem } from "@/parser";
 import { AppConfig } from "@/web/Config";
 import { shallowRef, computed, shallowReactive } from "vue";
 import { ItemFilters, StatFilter } from "../filters/interfaces";
@@ -10,23 +10,19 @@ import {
   requestTradeResultList,
   requestResults,
 } from "@/web/price-check/trade/pathofexile-trade";
-import { nearMatch } from "./comparables";
-import { classKey, poolListings, spareBudget } from "./price-drivers";
+import { selfAnnotator } from "./comparables";
+import { classKey, poolListings } from "./price-drivers";
 
 const API_FETCH_LIMIT = 100;
 const MIN_NOT_GROUPED = 7;
 const MIN_GROUPED = 10;
-const NEAR_MIN_EXACT = 3;
 
 export function useTradeApi() {
   let searchId = 0;
   const error = shallowRef<string | null>(null);
   const searchResult = shallowRef<SearchResult | null>(null);
   const fetchResults = shallowRef<PricingResult[]>([]);
-  const nearMods = shallowRef<StatFilter[]>([]);
-  const nearRequired = shallowRef<StatFilter>();
   const priced = shallowRef(false);
-  const thin = shallowRef(false);
 
   const groupedResults = computed(() => {
     const out: Array<PricingResult & { listedTimes: number }> = [];
@@ -69,26 +65,20 @@ export function useTradeApi() {
       fetchResults.value = _fetchResults;
 
       const _searchId = searchId;
-      const wide = nearMatch(item, stats, "all");
-      const widen =
-        wide && wide.mods.length >= 2 && spareBudget(2, 3) ? wide : undefined;
-      const near = widen ?? nearMatch(item, stats, "checked");
-      priced.value = Boolean(near);
-      thin.value = !widen && Boolean(wide?.thin);
-      nearMods.value = widen?.mods ?? [];
-      nearRequired.value = widen?.required;
-      const request = widen
-        ? widen.request(filters)
-        : createTradeRequest(filters, stats, item);
-      const plainRequest = widen?.exactRequest(filters);
+      const annotate =
+        item.rarity === ItemRarity.Rare || item.rarity === ItemRarity.Magic
+          ? selfAnnotator(item, stats)
+          : undefined;
+      priced.value = Boolean(annotate);
+      const request = createTradeRequest(filters, stats, item);
       const pooled: FetchResult[] = [];
       const fetchOpts = {
         accountName: AppConfig().accountName,
         annotate:
-          near &&
+          annotate &&
           ((raw: FetchResult) => {
             pooled.push(raw);
-            return near.annotate(raw);
+            return annotate(raw);
           }),
       };
       const _searchResult = await requestTradeResultList(
@@ -153,35 +143,8 @@ export function useTradeApi() {
       }
       await fetchMore();
 
-      if (near && fetched >= _searchResult.result.length) {
+      if (annotate && fetched >= _searchResult.result.length) {
         poolListings(classKey(item, filters), _searchResult.id, pooled);
-      }
-
-      const usable = _fetchResults.filter(
-        (r) => r.nearMatch?.exact || r.nearMatch?.missing?.priceImpact?.strong,
-      ).length;
-      if (
-        plainRequest &&
-        _searchId === searchId &&
-        usable < NEAR_MIN_EXACT &&
-        fetched < _searchResult.result.length
-      ) {
-        const plain = await requestTradeResultList(
-          plainRequest,
-          filters.trade.league,
-        );
-        if (_searchId !== searchId) return;
-        const shown = new Set(_fetchResults.map((r) => r.id));
-        const ids = plain.result.slice(0, 10).filter((id) => !shown.has(id));
-        if (ids.length) {
-          pooled.length = 0;
-          _fetchResults.push(
-            ...(await requestResults(plain.id, ids, fetchOpts)),
-          );
-          if (plain.result.length <= 10) {
-            poolListings(classKey(item, filters), plain.id, pooled);
-          }
-        }
       }
     } catch (err) {
       error.value = (err as Error).message;
@@ -196,10 +159,7 @@ export function useTradeApi() {
     cancel: () => {
       searchId += 1;
     },
-    nearMods,
-    nearRequired,
     priced,
-    thin,
     search,
   };
 }

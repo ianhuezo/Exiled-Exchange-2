@@ -26,7 +26,6 @@ const SAMPLE_STALE_MS = 6 * 60 * 60 * 1000;
 const SEARCH_RESERVE = 1;
 const FETCH_RESERVE = 2;
 const MIN_SAMPLES = 15;
-const MAX_DRIVERS = 4;
 const MIN_LOG_EFFECT = Math.log(1.15);
 const RIDGE = 0.05;
 const TAU = 0.25;
@@ -61,7 +60,6 @@ export interface PriceDriver {
   filter: StatFilter;
   effect: number;
   strong: boolean;
-  enable: boolean;
 }
 
 export async function findPriceDrivers(
@@ -126,15 +124,13 @@ export async function findPriceDrivers(
     recency,
   );
   const se = standardErrors(X, y, fit, recency);
-  const ranked = features
+  return features
     .map((f, j) => ({
       filter: f.filter,
       effect: Math.exp(fit.beta[j]) - 1,
       strong: fit.beta[j] >= MIN_LOG_EFFECT && fit.beta[j] >= 2 * se[j],
     }))
     .sort((a, b) => b.effect - a.effect);
-  const picked = ranked.filter((d) => d.strong).slice(0, MAX_DRIVERS);
-  return ranked.map((d) => ({ ...d, enable: picked.includes(d) }));
 }
 
 const pools = new Map<

@@ -100,6 +100,7 @@ import {
 import { AppConfig, TipsFrequency } from "@/web/Config";
 import { FilterPreset, ItemFilters, StatFilter } from "./filters/interfaces";
 import { findPriceDrivers } from "./trade/price-drivers";
+import { checkLevel, chooseLevel, desiredMods } from "./trade/desirability";
 import { PriceCheckWidget } from "../overlay/interfaces";
 import { useLeagues } from "@/web/background/Leagues";
 import { randomTip, TIP_FREQUENCY_MAP } from "../help/tips";
@@ -163,7 +164,6 @@ export default defineComponent({
       filters: ItemFilters,
       stats: StatFilter[],
     ) {
-      const before = stats.map((s) => s.disabled).join();
       const drivers = await findPriceDrivers(item, filters, stats).catch(
         (e) => {
           console.warn(e);
@@ -171,12 +171,34 @@ export default defineComponent({
         },
       );
       if (props.item !== item || doSearch.value) return;
-      const untouched =
-        itemStats.value === stats &&
-        stats.map((s) => s.disabled).join() === before;
-      for (const { filter, effect, strong, enable } of drivers) {
+      for (const { filter, effect, strong } of drivers) {
         filter.priceImpact = { effect, strong };
-        if (untouched && enable) filter.disabled = false;
+      }
+    }
+
+    async function applyDesirability(
+      item: ParsedItem,
+      filters: ItemFilters,
+      stats: StatFilter[],
+    ) {
+      const top = desiredMods(item, stats);
+      if (!top.length) return;
+      checkLevel(stats, top, Math.min(2, top.length));
+      const before = stats.map((s) => s.disabled).join();
+      const { level } = await chooseLevel(item, filters, stats, top).catch(
+        (e) => {
+          console.warn(e);
+          return { level: 0 };
+        },
+      );
+      if (
+        level &&
+        props.item === item &&
+        !doSearch.value &&
+        itemStats.value === stats &&
+        stats.map((s) => s.disabled).join() === before
+      ) {
+        checkLevel(stats, top, level);
       }
     }
 
@@ -237,7 +259,9 @@ export default defineComponent({
             item.rarity === ItemRarity.Magic) &&
           presets.value.active === "filters.preset_pseudo"
         ) {
-          applyPriceDrivers(item, itemFilters.value, itemStats.value);
+          applyDesirability(item, itemFilters.value, itemStats.value).then(() =>
+            applyPriceDrivers(item, itemFilters.value, itemStats.value),
+          );
         }
         performance.mark("checked-item-switch-item-end");
       },

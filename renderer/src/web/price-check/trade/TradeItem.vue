@@ -2,7 +2,9 @@
   <!-- Render nothing directly, all behavior is applied to the element passed via ref -->
   <tr
     ref="target"
-    :class="{ 'opacity-50': nearMiss }"
+    class="cursor-pointer"
+    :class="{ 'bg-green-900 bg-opacity-40': highlight }"
+    @click="togglePin"
     @mouseenter="isHovered = true"
     @mouseleave="isHovered = false"
   >
@@ -26,12 +28,6 @@
         class="-mr-2 rounded bg-gray-400 px-1 text-gray-800"
         ><span class="font-sans">×</span> {{ result.listedTimes }}</span
       ><i v-else-if="!result.hasNote" class="fas fa-question" />
-      <span
-        v-if="nearMiss"
-        class="ml-1 inline-block truncate align-bottom text-xs text-gray-400"
-        style="max-width: 9rem"
-        >no {{ nearMiss }}</span
-      >
     </td>
     <td v-if="item.stackSize" class="px-2 text-right">
       {{ result.stackSize }}
@@ -106,7 +102,7 @@
   </tr>
   <div ref="content">
     <!-- isHovered is mostly used here to prevent tooltip from rendering on initial load, tooltip is kinda expensive to mount -->
-    <tooltip-item :result="result" v-if="isHovered" />
+    <tooltip-item :result="result" v-if="isHovered || pinned" />
   </div>
 </template>
 
@@ -114,6 +110,7 @@
 import {
   computed,
   defineComponent,
+  nextTick,
   onBeforeUnmount,
   onMounted,
   PropType,
@@ -130,12 +127,12 @@ import { AppConfig } from "@/web/Config";
 import { ItemCategory } from "@/parser";
 import TooltipItem from "./TooltipItem.vue";
 import { GEM, GRANTS_REAL_SKILL } from "@/parser/meta";
-import { modLabel } from "./comparables";
 
 export default defineComponent({
   name: "TradeItem",
   components: { TooltipItem },
   props: {
+    highlight: { type: Boolean, default: false },
     result: {
       type: Object as PropType<
         PricingResult & {
@@ -174,6 +171,19 @@ export default defineComponent({
     // Shift Key Detection
     const isShiftPressed = ref(false);
     const isHovered = ref(false); // Track hover state
+    const pinned = ref(false);
+
+    function togglePin() {
+      if (!instance) return;
+      if (pinned.value) {
+        instance.hide();
+        return;
+      }
+      pinned.value = true;
+      instance.enable();
+      instance.setProps({ trigger: "manual" });
+      nextTick(() => instance.show());
+    }
 
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Shift") {
@@ -211,6 +221,14 @@ export default defineComponent({
         delay: [0, 0],
         animation: false,
         maxWidth: "none",
+        onHidden() {
+          if (instance.props.trigger !== "manual") return;
+          pinned.value = false;
+          instance.setProps({ trigger: "mouseenter" });
+          if (tooltipOption.value === "keybind" && !isShiftPressed.value) {
+            instance.disable();
+          }
+        },
       });
       if (tooltipOption.value === "keybind") {
         instance.disable();
@@ -230,11 +248,8 @@ export default defineComponent({
       isHovered,
       isShiftPressed,
       ItemCategory,
-      nearMiss: computed(() => {
-        const match = props.result.nearMatch;
-        if (!match || match.exact) return "";
-        return match.missing ? modLabel(match.missing) : "match";
-      }),
+      pinned,
+      togglePin,
       isGem: computed(
         () => props.item.category && GEM.has(props.item.category),
       ),

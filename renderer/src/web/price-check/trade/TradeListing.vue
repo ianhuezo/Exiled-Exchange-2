@@ -13,10 +13,8 @@
     <list-price
       v-if="list && priced"
       :item="item"
-      :results="rawResults"
-      :mods="nearMods"
-      :top="nearRequired"
-      :thin="thin"
+      :cluster="cluster"
+      :checked="checked"
     />
 
     <div class="layout-column overflow-y-auto overflow-x-hidden">
@@ -72,6 +70,7 @@
               :show-seller="showSeller"
               :item-level="filters.itemLevel"
               :quality="filters.quality"
+              :highlight="result.id === cluster?.id"
             />
           </template>
         </tbody>
@@ -159,6 +158,7 @@ import { GEM, GRANTS_REAL_SKILL } from "@/parser/meta";
 import ItemSumPrice from "@/web/ui/ItemSumPrice.vue";
 import ExtractionValue from "./ExtractionValue.vue";
 import ListPrice from "./ListPrice.vue";
+import { clusterPrice, comparableMods, modLabel } from "./comparables";
 
 const slowdown = artificialSlowdown(900);
 
@@ -204,10 +204,7 @@ export default defineComponent({
       error,
       searchResult,
       groupedResults,
-      nearMods,
-      nearRequired,
       priced,
-      thin,
       results,
       cancel,
       search,
@@ -252,11 +249,15 @@ export default defineComponent({
     return {
       t,
       list: searchResult,
-      nearMods,
-      nearRequired,
       priced,
-      thin,
-      rawResults: results,
+      cluster: computed(() =>
+        priced.value ? clusterPrice(results.value) : undefined,
+      ),
+      checked: computed(() =>
+        comparableMods(props.stats)
+          .filter((s) => !s.disabled)
+          .map((s) => modLabel(s).trim()),
+      ),
       groupedResults: computed(() => {
         if (!slowdown.isReady.value) {
           return Array<undefined>(SHOW_RESULTS);
